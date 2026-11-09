@@ -547,7 +547,7 @@ R13B moved 15 minutes after the report while R13A/R13C/R13D and all valuations s
 | Brands | all (the brand filter narrows only the grid, not the headline) | plan §2.3, report line 28 |
 | Delta mode | "Δ" | plan §2.3 |
 | Month-end switch | `ASOF_UNSLATED = True`, method label **"Oracle month-end split"** (data_scorecard.py:21-22) | report line 16 |
-| "$8.34M month-end fix" switch | LIKELY **ON** = `ASOF_UNSLATED = True`. Proof: autos `data_scorecard.py:16-22` (True = "Oracle month-end split", IS_UNSLATED from AUTOS_INV_ASOF_V; False = "today's shelf split", approved by Maya 2026-11-02); autos `docs/fleet/joe-prep-autos.md:10-13` ($8.34M gap = shelf split $5.62M + no on-hand row $1.75M + not in snapshot $0.98M). Missing: no doc names this switch "the $8.34M fix", and the $0.98M snapshot part is not fixed by the switch. PENDING - Maya / David Ji: confirm that "$8.34M month-end fix ON" means `ASOF_UNSLATED = True`. | plan §2.3 note |
+| "$8.34M month-end fix" switch | CONFIRMED **ON** = `ASOF_UNSLATED = True` (updated 2026-11-09). Proof: `coco-fleet/SUMMARY.md:355` ("$8.34M fix is now in autos-joe-scope (part 4): Oracle month-end split from AUTOS_INV_ASOF_V, behind switch ASOF_UNSLATED"); `coco-fleet/threads/autos-joe-scope.jsonl` line 2, 2026-11-02 16:19:36 ("added part 4 = month-end fix for the $8.34M gap, behind switch ASOF_UNSLATED"); state ON = autos `data_scorecard.py:21` `ASOF_UNSLATED = True` on `coco/autos-asof-header` (d620536) and `coco/parity-autos-ref` (comment :20 "Approved by Maya 2026-11-02 16:30"). The 16:19:36 thread entry and SUMMARY.md:355 say "default OFF": that was the state before the 16:30 approval; the live code (d620536) has it ON. Note: autos `docs/fleet/joe-prep-autos.md:10-13` splits the $8.34M gap into shelf split $5.62M + no on-hand row $1.75M + not in snapshot $0.98M; the $0.98M "not in snapshot" part is not removed by the switch. | plan §2.3 note |
 
 ### c. KPI table
 
@@ -751,4 +751,9 @@ Short form of plan §3.4 steps 1-5 (option A, Claude in Chrome, read only):
 
 ## FLEET SUMMARY (in-file copy)
 
-See the run output for the full FLEET SUMMARY. Placeholders in this file: P1 "$8.34M month-end fix" switch mapping (Autos b), P2 A2/A3 KPI_ID naming (Autos c).
+See the run output for the full FLEET SUMMARY. Placeholders in this file (updated 2026-11-09):
+
+| P# | file:line | what is missing | status |
+|---|---|---|---|
+| P1 | docs/fleet/parity-tile-spec.md:550 | "$8.34M month-end fix" switch mapping (Autos b) | FILLED 2026-11-09: CONFIRMED ON = `ASOF_UNSLATED = True` |
+| P2 | docs/fleet/parity-tile-spec.md:580 | A2/A3 KPI_ID naming (Autos c) | OPEN - Maya / David Ji |
