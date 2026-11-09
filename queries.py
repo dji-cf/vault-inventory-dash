@@ -46,6 +46,34 @@ from __future__ import annotations
 
 from datetime import date
 
+# PENDING - Maya / Marisa Kaplan / James Dillon: pick the Vault price rule
+# (options below). Default = today's rule. Proof for the options:
+# docs/fleet/vault-price-rule-scout-report.md (branch coco/vault-price-rule-scout).
+#   "avg_all_time"       R0 (today): AVG over all case listings, bids + asks.
+#   "latest_listing"     R5: newest case listing, any TRANSACTION_TYPE.
+#   "latest_for_sale_fb" R9 + R0 fallback: newest 'For Sale' case listing,
+#                        else R0 within the same year tier.
+# Only the case_price expression changes; year tiers, UOM = 'case', the
+# listing count and the dedupe tie-break stay exactly as they are.
+PRICE_RULE = "avg_all_time"
+
+_CASE_PRICE_EXPR = {
+    "avg_all_time": "AVG(o.TRANSACTION_PRICE)",
+    "latest_listing": "MAX_BY(o.TRANSACTION_PRICE, o.TRANSACTION_DATE)",
+    "latest_for_sale_fb": (
+        "COALESCE(MAX_BY(IFF(o.TRANSACTION_TYPE = 'For Sale', o.TRANSACTION_PRICE, NULL),"
+        " IFF(o.TRANSACTION_TYPE = 'For Sale', o.TRANSACTION_DATE, NULL)),"
+        " AVG(o.TRANSACTION_PRICE))"
+    ),
+}
+
+# Shown on the Current Market Value card subtitle (style.py).
+PRICE_RULE_LABELS = {
+    "avg_all_time": "all-time average",
+    "latest_listing": "latest listing",
+    "latest_for_sale_fb": "latest For Sale",
+}
+
 # No bind parameters. The only input is the As-of date, which inventory_sql()
 # accepts solely as a ``datetime.date``; everything else user-supplied is
 # applied downstream in pandas (transforms.apply_filters).
@@ -89,7 +117,7 @@ dn_prices AS (
     SELECT
         m.SKU,
         m.ORACLE_SKU_NAME,
-        AVG(o.TRANSACTION_PRICE)        AS case_price,
+        {case_price_expr}               AS case_price,
         COUNT(*)                        AS dn_listing_count,
         MAX(o.TRANSACTION_DATE)         AS dn_latest_date,
         'DN Live'                       AS price_source,
@@ -109,7 +137,7 @@ dn_prices AS (
     SELECT
         m.SKU,
         m.ORACLE_SKU_NAME,
-        AVG(o.TRANSACTION_PRICE)        AS case_price,
+        {case_price_expr}               AS case_price,
         COUNT(*)                        AS dn_listing_count,
         MAX(o.TRANSACTION_DATE)         AS dn_latest_date,
         'DN Live'                       AS price_source,
@@ -129,7 +157,7 @@ dn_prices AS (
     SELECT
         m.SKU,
         m.ORACLE_SKU_NAME,
-        AVG(o.TRANSACTION_PRICE)        AS case_price,
+        {case_price_expr}               AS case_price,
         COUNT(*)                        AS dn_listing_count,
         MAX(o.TRANSACTION_DATE)         AS dn_latest_date,
         'DN Live'                       AS price_source,
@@ -296,4 +324,6 @@ def inventory_sql(as_of: date | None = None) -> str:
             raise TypeError(f"as_of must be a date, got {type(as_of).__name__}")
         d = date(as_of.year, as_of.month, as_of.day).isoformat()
         flt = f"START_DATE <= '{d}' AND END_DATE >= '{d}'"
-    return INVENTORY_SQL.replace("{snapshot_filter}", flt)
+    return (INVENTORY_SQL
+            .replace("{snapshot_filter}", flt)
+            .replace("{case_price_expr}", _CASE_PRICE_EXPR[PRICE_RULE]))

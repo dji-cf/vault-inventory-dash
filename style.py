@@ -30,6 +30,7 @@ from html import escape
 import pandas as pd
 
 import streamlit as st
+import queries
 import transforms as tx
 
 # Freshness tooltips read best in the reader's own wall-clock time. The zone is
@@ -851,7 +852,9 @@ def stat_cards_html(c: dict) -> str:
         + card("stat-card-total", "Inventory Valuation", tx.fmt_abbr(c["inv_val"]),
                "Oracle basis", "var(--gold)")
         + card("stat-card-market", "&#9670; Current Market Value", tx.fmt_abbr(c["mkt_val"]),
-               f'Dealernet basis &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)")
+               f'Dealernet basis &middot; {c["priced_skus"]} priced SKUs'
+               f' &middot; price rule: {escape(queries.PRICE_RULE_LABELS[queries.PRICE_RULE])}',
+               "var(--accent2)")
         + card("stat-card-margin", "&#9670; Unrealized Gross Margin", tx.fmt_abbr(c["margin"]),
                f"Pre-royalty &middot; vs. Oracle basis {markup_chip}",
                "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)")
