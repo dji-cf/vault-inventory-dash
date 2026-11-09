@@ -33,6 +33,10 @@ import streamlit as st
 import queries
 import transforms as tx
 
+# Hover help for the two value figures (Marisa Kaplan, 2026-11-04 email, point 1).
+VALUE_HELP = ("Market Value = gross Dealernet value (cases x Dealernet case price). "
+              "Wholesale Value = 80% of Market Value.")
+
 # Freshness tooltips read best in the reader's own wall-clock time. The zone is
 # PINNED rather than taken from the host clock: the SiS container runs in UTC, so
 # a host-derived zone would silently differ between local dev and deployed. Set
@@ -827,10 +831,12 @@ def stat_cards_html(c: dict) -> str:
     the margin figure itself nets priced market value against ALL valuation, so
     the two deliberately do not reconcile. See ``transforms.stat_cards``.
     """
-    def card(cls: str, label: str, value: str, sub: str, color: str | None = None) -> str:
+    def card(cls: str, label: str, value: str, sub: str, color: str | None = None,
+             tip: str | None = None) -> str:
         style = f' style="color:{color}"' if color else ""
+        title = f' title="{escape(tip)}"' if tip else ""
         return (
-            f'<div class="stat-card {cls}">'
+            f'<div class="stat-card {cls}"{title}>'
             f'<div class="stat-card-label">{label}</div>'
             f'<div class="stat-card-value"{style}>{value}</div>'
             f'<div class="stat-card-sub">{sub}</div>'
@@ -854,7 +860,7 @@ def stat_cards_html(c: dict) -> str:
         + card("stat-card-market", "&#9670; Current Market Value", tx.fmt_abbr(c["mkt_val"]),
                f'Dealernet basis &middot; {c["priced_skus"]} priced SKUs'
                f' &middot; price rule: {escape(queries.PRICE_RULE_LABELS[queries.PRICE_RULE])}',
-               "var(--accent2)")
+               "var(--accent2)", tip=VALUE_HELP)
         + card("stat-card-margin", "&#9670; Unrealized Gross Margin", tx.fmt_abbr(c["margin"]),
                f"Pre-royalty &middot; vs. Oracle basis {markup_chip}",
                "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)")
@@ -1065,9 +1071,9 @@ def _sum_total(key: str, fmt_fn):
 # two-row header, the body rows and the footer totals, so nothing can drift out
 # of alignment. Column ORDER is the workbook's, verbatim.
 # ══════════════════════════════════════════════════════════════════════════════
-def _col(key, header, td, sort_type, cell, total=None):
+def _col(key, header, td, sort_type, cell, total=None, tip=None):
     return {"key": key, "header": header, "td": td, "sort": sort_type,
-            "cell": cell, "total": total}
+            "cell": cell, "total": total, "tip": tip}
 
 
 GROUPS = [
@@ -1104,7 +1110,8 @@ GROUPS = [
         _col("dealernet_price_per_case", "DN Price / Case", "", "num",
              _num_cell("dealernet_price_per_case", tx.fmt)),
         _col("wholesale_value", "Wholesale Value", "", "num",
-             _num_cell("wholesale_value", tx.fmt), _sum_total("wholesale_value", tx.fmt)),
+             _num_cell("wholesale_value", tx.fmt), _sum_total("wholesale_value", tx.fmt),
+             tip=VALUE_HELP),
     ]),
     ("&#9670; Margin", "th-margin", [
         # The footer % is Σprofit / Σwholesale from transforms.table_totals, not an
@@ -1162,8 +1169,9 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
             cls = f' class="{" ".join(classes)}"' if classes else ""
             arrow = ("↑" if sort_asc else "↓") if c["key"] == sort_col else "↕"
             dim = "" if c["key"] == sort_col else ' style="opacity:.3"'
+            tip = f' title="{escape(c["tip"])}"' if c.get("tip") else ""
             chead.append(
-                f'<th{cls} data-sort="{escape(c["key"])}">{c["header"]}'
+                f'<th{cls} data-sort="{escape(c["key"])}"{tip}>{c["header"]}'
                 f'<span class="sort-arrow"{dim}>{arrow}</span></th>'
             )
     ghead.append("</tr>")
