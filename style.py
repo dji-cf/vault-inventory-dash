@@ -230,6 +230,10 @@ _CHROME_CSS = """
 
 /* ── LEGEND ─────────────────────────────────────────────────────────────────── */
 .fct .legend { display: flex; gap: 20px; margin-bottom: 14px; flex-wrap: wrap; }
+/* Small hover marker for elements that carry a title tooltip. */
+.fct .info-tip { margin-left: 5px; color: var(--muted); font-size: 10px; font-weight: 400; cursor: help; }
+.fct .legend[title], .fct .chart-title[title], .fct .stat-card[title] { cursor: help; }
+.fct .aging-note { font-size: 11px; color: var(--muted); margin: -6px 0 12px; }
 .fct .legend-item {
   display: flex; align-items: center; gap: 8px;
   font-size: 12px; color: var(--muted);
@@ -288,6 +292,50 @@ _CHROME_CSS = """
   font-variant-numeric: tabular-nums;
 }
 
+/* ── DETAIL PANEL (row drill-down) ─────────────────────────────────────────── */
+@keyframes fctSlideIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.fct .detail-panel {
+  background: var(--surface);
+  border: 1px solid var(--accent2);
+  border-radius: 10px;
+  overflow: hidden;
+  margin-top: 14px;
+  animation: fctSlideIn 0.25s ease;
+}
+.fct .detail-panel-header {
+  background: var(--navy);
+  padding: 12px 20px;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+}
+.fct .detail-panel-title {
+  font-size: 16px; font-weight: 700; color: #fff; letter-spacing: 0;
+}
+.fct .detail-count-badge {
+  background: rgba(255,255,255,.12);
+  border: 1px solid rgba(255,255,255,.2);
+  color: #c5d4ea;
+  font-size: 11px; padding: 2px 8px; border-radius: 20px;
+}
+.fct .detail-grid {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 1px; background: var(--border);
+}
+.fct .detail-cell { background: var(--surface); padding: 12px 16px; }
+.fct .detail-cell .dc-lbl {
+  font-size: 9px; font-weight: 700;
+  letter-spacing: 0; color: var(--muted); margin-bottom: 4px;
+}
+.fct .detail-cell .dc-val { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+"""
+
+# The four charts render inside interactive.chart's shadow root (click-to-filter),
+# so, like the table's, their CSS ships into the component and no page rule can
+# reach them. The section labels and the aging ramp legend above them are page
+# chrome and stay in _CHROME_CSS.
+_CHART_CSS = """
 /* ── CHARTS ───────────────────────────────────────────────────────────────────
    The relic dashboard renders its charts through Altair, so their text picks up
    the theme font (Inter), which is now the dashboard's only face, and they sit on
@@ -343,43 +391,32 @@ _CHROME_CSS = """
 .fct .hbar-fill { display: block; height: 100%; border-radius: 3px; }
 .fct .hbar-val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 
-/* ── DETAIL PANEL (row drill-down) ─────────────────────────────────────────── */
-@keyframes fctSlideIn {
-  from { opacity: 0; transform: translateY(-8px); }
-  to   { opacity: 1; transform: translateY(0); }
+/* Chart titles carry a tooltip; same marker as the page chrome's. */
+.fct .info-tip { margin-left: 5px; color: var(--muted); font-size: 10px; font-weight: 400; cursor: help; }
+.fct .chart-title[title] { cursor: help; }
+
+/* ── CLICK TO FILTER ──────────────────────────────────────────────────────────
+   Anything carrying data-pick sets (or clears) a page filter: the donut arcs,
+   mouse only, and the legend and bar rows, which also take the keyboard
+   (tabindex, role=button, Enter or Space). With a pick active, the picked item is
+   .is-sel and every other item .is-dim. The two centre labels opt out of pointer
+   events so they can never swallow a click. The pickable rows pad out into
+   their own negative margin, so the hover wash has room without moving layout. */
+.fct [data-pick] { cursor: pointer; }
+.fct .is-dim { opacity: .35; }
+.fct circle[data-pick]:hover { opacity: .8; }
+.fct circle.is-dim[data-pick]:hover { opacity: .6; }
+.fct .donut-legend-row[data-pick], .fct .hbar-row[data-pick] {
+  border-radius: 4px; padding: 2px 4px; margin: -2px -4px;
 }
-.fct .detail-panel {
-  background: var(--surface);
-  border: 1px solid var(--accent2);
-  border-radius: 10px;
-  overflow: hidden;
-  margin-top: 14px;
-  animation: fctSlideIn 0.25s ease;
+.fct .donut-legend-row[data-pick]:hover, .fct .hbar-row[data-pick]:hover {
+  background: var(--surface2);
 }
-.fct .detail-panel-header {
-  background: var(--navy);
-  padding: 12px 20px;
-  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+.fct .donut-legend-row[data-pick]:focus-visible, .fct .hbar-row[data-pick]:focus-visible {
+  outline: 2px solid var(--accent); outline-offset: 1px;
 }
-.fct .detail-panel-title {
-  font-size: 16px; font-weight: 700; color: #fff; letter-spacing: 0;
-}
-.fct .detail-count-badge {
-  background: rgba(255,255,255,.12);
-  border: 1px solid rgba(255,255,255,.2);
-  color: #c5d4ea;
-  font-size: 11px; padding: 2px 8px; border-radius: 20px;
-}
-.fct .detail-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-  gap: 1px; background: var(--border);
-}
-.fct .detail-cell { background: var(--surface); padding: 12px 16px; }
-.fct .detail-cell .dc-lbl {
-  font-size: 9px; font-weight: 700;
-  letter-spacing: 0; color: var(--muted); margin-bottom: 4px;
-}
-.fct .detail-cell .dc-val { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.fct .is-sel .dl-label, .fct .is-sel .hbar-label { color: var(--text); font-weight: 700; }
+.fct .donut-center-val, .fct .donut-center-lbl { pointer-events: none; }
 """
 
 _TABLE_CSS = """
@@ -478,6 +515,27 @@ _TABLE_CSS = """
 }
 .fct .mix-bar-seg { height: 100%; }
 .fct .sub-label { color: var(--muted); font-size: 10px; font-weight: 400; }
+
+/* Price Trend sparkline: green when the Dealernet case price rose over the
+   window, red when it fell, muted when it is unchanged. */
+.fct td.td-spark { text-align: center; padding-top: 2px; padding-bottom: 2px; }
+.fct svg.spark { display: block; margin: 0 auto; overflow: visible; --spark: var(--muted); }
+.fct svg.spark.up   { --spark: var(--pos); }
+.fct svg.spark.down { --spark: var(--neg); }
+.fct svg.spark .spark-hit { fill: transparent; }
+.fct svg.spark .spark-line {
+  fill: none; stroke: var(--spark); stroke-width: 1.5;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.fct svg.spark .spark-gap {
+  fill: none; stroke: var(--spark); stroke-width: 1;
+  stroke-dasharray: 2 2; opacity: .7;
+}
+.fct svg.spark .spark-pt,
+.fct svg.spark .spark-dot { fill: var(--spark); }
+.fct .spark-na { color: var(--muted); font-size: 9.5px; font-style: italic; }
+.fct thead th.no-sort { cursor: help; }
+.fct thead th[title]:not(.no-sort) { text-decoration: underline dotted rgba(255,255,255,.45); text-underline-offset: 2px; }
 
 /* STICKY: the 22-column table scrolls sideways, so the product name column is
    pinned — it is what keeps rows identifiable. thead/tfoot stick as blocks,
@@ -618,6 +676,10 @@ _CSS_BODY = (_FONT_CSS + _TOKENS_CSS + _CHIP_CSS + _CHROME_CSS + _STREAMLIT_CSS
 # into the component's shadow root.
 _TABLE_CSS_BODY = _TOKENS_CSS + _CHIP_CSS + _TABLE_CSS
 
+# Likewise for the charts mounted via interactive.chart. _CHIP_CSS brings
+# .no-data; _TOKENS_CSS the --age-*, --neg and --surface* tokens.
+_CHART_CSS_BODY = _TOKENS_CSS + _CHIP_CSS + _CHART_CSS
+
 
 def _checked(css: str, what: str) -> str:
     """Reject a stylesheet DOMPurify would silently delete.
@@ -639,6 +701,10 @@ def _checked(css: str, what: str) -> str:
 CSS = "<style>" + _checked(_CSS_BODY, "page CSS") + "</style>"
 
 TABLE_CSS = _checked(_TABLE_CSS_BODY, "table CSS")
+
+# Keep it MULTI-LINE: CCv2 reads a single-line string holding "/", "*", "[" or
+# "]" as a file path or glob, and then demands an asset_dir in pyproject.toml.
+CHART_CSS = _checked(_CHART_CSS_BODY, "chart CSS")
 
 
 def inject_css() -> None:
@@ -738,10 +804,11 @@ def header_html(meta: dict, pulled_at: datetime | None = None,
     """
     if as_of is None:
         asof_txt = "Live"
-        asof_tip = "Currently-open SCD2 record of VAULT_INVENTORY_V."
+        asof_tip = "Currently-open SCD2 record of VAULT_INVENTORY_V. " + TIP_AS_OF
     else:
         asof_txt = f"{as_of:%b} {as_of.day}, {as_of:%Y}"
-        asof_tip = f"SCD2 version open on {as_of.isoformat()} (month-end snapshot)."
+        asof_tip = (f"SCD2 version open on {as_of.isoformat()} (month-end snapshot). "
+                    + TIP_AS_OF)
     fresh = ""
     if pulled_at is not None:
         rel, abs_txt = freshness_label(pulled_at)
@@ -812,7 +879,13 @@ def legend_html() -> str:
         f'{tx.AGING_COLOR[b]}"></div>{escape(b)}</div>'
         for b in tx.AGING_ORDER
     )
-    return f'<div class="legend">{items}</div>'
+    return (f'<div class="legend" title="{escape(TIP_AGING)}">{items}'
+            '<span class="info-tip">&#9432;</span></div>')
+
+
+def aging_note_html() -> str:
+    """The visible aging-source note under the aging legend."""
+    return f'<div class="aging-note">{escape(AGING_SOURCE_NOTE)}</div>'
 
 
 def section_label_html(text: str) -> str:
@@ -826,11 +899,14 @@ def stat_cards_html(c: dict) -> str:
     the margin figure itself nets priced market value against ALL valuation, so
     the two deliberately do not reconcile. See ``transforms.stat_cards``.
     """
-    def card(cls: str, label: str, value: str, sub: str, color: str | None = None) -> str:
+    def card(cls: str, label: str, value: str, sub: str, color: str | None = None,
+             tip: str | None = None) -> str:
         style = f' style="color:{color}"' if color else ""
+        title = f' title="{escape(tip)}"' if tip else ""
+        info = '<span class="info-tip">&#9432;</span>' if tip else ""
         return (
-            f'<div class="stat-card {cls}">'
-            f'<div class="stat-card-label">{label}</div>'
+            f'<div class="stat-card {cls}"{title}>'
+            f'<div class="stat-card-label">{label}{info}</div>'
             f'<div class="stat-card-value"{style}>{value}</div>'
             f'<div class="stat-card-sub">{sub}</div>'
             "</div>"
@@ -849,9 +925,10 @@ def stat_cards_html(c: dict) -> str:
         + card("", "&#9670; # of Cases", tx.fmtq_abbr(c["cases"]),
                f'{tx.fmtq(c["cases"])} cases on hand')
         + card("stat-card-total", "Inventory Valuation", tx.fmt_abbr(c["inv_val"]),
-               "Oracle basis", "var(--gold)")
+               "Oracle basis", "var(--gold)", tip=TIP_INV_VALUE)
         + card("stat-card-market", "&#9670; Current Market Value", tx.fmt_abbr(c["mkt_val"]),
-               f'Dealernet basis &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)")
+               f'Dealernet basis &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)",
+               tip=TIP_MARKET_VALUE)
         + card("stat-card-margin", "&#9670; Unrealized Gross Margin", tx.fmt_abbr(c["margin"]),
                f"Pre-royalty &middot; vs. Oracle basis {markup_chip}",
                "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)")
@@ -862,10 +939,52 @@ def stat_cards_html(c: dict) -> str:
 # ══════════════════════════════════════════════════════════════════════════════
 # CHARTS (inline SVG / CSS — ports of donutSvg / donutLegend / hbars)
 # ══════════════════════════════════════════════════════════════════════════════
+# Mounted through interactive.chart, which turns a click on any [data-pick]
+# element into a page filter. ``selected`` is the chart's active filter value
+# (or None) and ``pickable`` the labels a click may pick: the app passes the
+# labels that have rows in the chart's own cross-filtered frame, so a pick can
+# never empty the page. The selected label is always pickable, so it can be
+# clicked off again.
 _DONUT = {"W": 150, "H": 150, "R": 56, "SW": 20}
 
 
-def _donut_svg(rows: list[dict], fmt_fn, center_label: str) -> str:
+def _pick_state(label: str, selected: str | None,
+                pickable: frozenset[str]) -> tuple[bool, str]:
+    """``(clickable, highlight class)`` for one chart item.
+
+    The class is ``is-sel`` for the selected item, ``is-dim`` for every other
+    item while a selection is active, and empty when there is none.
+    """
+    can = label in pickable or (selected is not None and label == selected)
+    state = "" if selected is None else "is-sel" if label == selected else "is-dim"
+    return can, state
+
+
+def _pick_attrs(label: str, can: bool, state: str, *, keyboard: bool) -> str:
+    """The click target's attributes: ``data-pick``, plus the keyboard set."""
+    if not can:
+        return ""
+    attrs = f' data-pick="{escape(label, quote=True)}"'
+    if keyboard:
+        pressed = "true" if state == "is-sel" else "false"
+        attrs += f' tabindex="0" role="button" aria-pressed="{pressed}"'
+    return attrs
+
+
+def _pick_hint(can: bool, state: str) -> str:
+    """The tooltip suffix naming what a click will do."""
+    if not can:
+        return ""
+    return " · click to clear" if state == "is-sel" else " · click to filter"
+
+
+def _cls(base: str, state: str) -> str:
+    return f"{base} {state}" if state else base
+
+
+def _donut_svg(rows: list[dict], fmt_fn, center_label: str, *,
+               selected: str | None = None,
+               pickable: frozenset[str] = frozenset()) -> str:
     """Arc ring with the net total in the middle.
 
     Negative values cannot be drawn: a negative ``stroke-dasharray`` renders
@@ -874,6 +993,8 @@ def _donut_svg(rows: list[dict], fmt_fn, center_label: str) -> str:
     the true net total (positives less negatives). The legend beside it still
     lists every bucket at its real value, so nothing is hidden — the ring is a
     composition of what is actually on hand.
+
+    Arcs are mouse-only click targets; the legend rows carry the keyboard path.
     """
     w, h, r, sw = _DONUT["W"], _DONUT["H"], _DONUT["R"], _DONUT["SW"]
     cx, cy = w / 2, h / 2
@@ -893,14 +1014,19 @@ def _donut_svg(rows: list[dict], fmt_fn, center_label: str) -> str:
 
     arcs, cum = [], 0.0
     for row in positives:
+        label = str(row["label"])
+        can, state = _pick_state(label, selected, pickable)
+        cls = f' class="{state}"' if state else ""
         length = row["value"] / arc_total * circumference
         pct = row["value"] / arc_total * 100
         arcs.append(
-            f'<circle cx="{cx}" cy="{cy}" r="{r}" fill="none"'
+            f'<circle{cls} cx="{cx}" cy="{cy}" r="{r}" fill="none"'
             f' stroke="{row["color"]}" stroke-width="{sw}"'
             f' stroke-dasharray="{length:.2f} {circumference - length:.2f}"'
-            f' stroke-dashoffset="{-cum:.2f}">'
-            f'<title>{escape(str(row["label"]))}: {fmt_fn(row["value"])} ({pct:.1f}%)</title>'
+            f' stroke-dashoffset="{-cum:.2f}"'
+            f'{_pick_attrs(label, can, state, keyboard=False)}>'
+            f'<title>{escape(label)}: {fmt_fn(row["value"])} ({pct:.1f}%)'
+            f'{_pick_hint(can, state)}</title>'
             "</circle>"
         )
         cum += length
@@ -917,16 +1043,24 @@ def _donut_svg(rows: list[dict], fmt_fn, center_label: str) -> str:
     )
 
 
-def _donut_legend(rows: list[dict], fmt_fn) -> str:
-    """Itemised legend: dot, label, value, share of the positive total."""
+def _donut_legend(rows: list[dict], fmt_fn, *, selected: str | None = None,
+                  pickable: frozenset[str] = frozenset()) -> str:
+    """Itemised legend: dot, label, value, share of the positive total.
+
+    The legend is zero-filled, so the selected bucket always has a row to click
+    off, even when its value leaves it no arc.
+    """
     arc_total = sum(row["value"] for row in rows if row["value"] > 0)
     out = []
     for row in rows:
+        label = str(row["label"])
+        can, state = _pick_state(label, selected, pickable)
         pct = (row["value"] / arc_total * 100) if arc_total > 0 else 0.0
         out.append(
-            '<div class="donut-legend-row">'
+            f'<div class="{_cls("donut-legend-row", state)}"'
+            f'{_pick_attrs(label, can, state, keyboard=True)}>'
             f'<span class="dl-dot" style="background:{row["color"]}"></span>'
-            f'<span>{escape(str(row["label"]))}</span>'
+            f'<span class="dl-label">{escape(label)}</span>'
             f'<span class="dl-val">{fmt_fn(row["value"])}</span>'
             f'<span class="dl-pct">{pct:.1f}%</span>'
             "</div>"
@@ -935,43 +1069,65 @@ def _donut_legend(rows: list[dict], fmt_fn) -> str:
 
 
 def donut_card_html(title_prefix: str, title_bold: str, rows: list[dict],
-                    fmt_fn, center_label: str) -> str:
-    """A full donut panel: titled card, ring, and legend."""
+                    fmt_fn, center_label: str, tip: str | None = None, *,
+                    selected: str | None = None,
+                    pickable: frozenset[str] = frozenset()) -> str:
+    """A full donut panel: titled card, ring, and legend.
+
+    The centre shows the net total of every bucket in ``rows``; the selection is
+    carried by the highlight, not by the total.
+    """
+    title = f' title="{escape(tip)}"' if tip else ""
+    info = '<span class="info-tip">&#9432;</span>' if tip else ""
     return (
         '<div class="chart-wrap">'
-        f'<div class="chart-title">{escape(title_prefix)} <b>{escape(title_bold)}</b></div>'
+        f'<div class="chart-title"{title}>{escape(title_prefix)} <b>{escape(title_bold)}</b>{info}</div>'
         '<div class="donut-row">'
-        + _donut_svg(rows, fmt_fn, center_label)
-        + _donut_legend(rows, fmt_fn)
+        + _donut_svg(rows, fmt_fn, center_label, selected=selected, pickable=pickable)
+        + _donut_legend(rows, fmt_fn, selected=selected, pickable=pickable)
         + "</div></div>"
     )
 
 
-def hbars_card_html(title_prefix: str, title_bold: str, rows: list[dict], fmt_fn) -> str:
+def hbars_card_html(title_prefix: str, title_bold: str, rows: list[dict], fmt_fn, *,
+                    selected: str | None = None,
+                    pickable: frozenset[str] = frozenset()) -> str:
     """Sorted horizontal bars — used for brand buckets, which have 10 categories.
 
     Bar width is scaled by the largest ABSOLUTE value so a negative bucket (real,
     caused by the retained non-positive-quantity SKUs) still renders a visible
     bar; negatives are tinted red rather than given a negative width, which
     would silently draw nothing.
+
+    A ``selected`` label with no row (its bucket summed to zero) gets a
+    placeholder row at the bottom, an empty track and an em dash, so it can
+    still be clicked off.
     """
     head = ('<div class="chart-wrap">'
             f'<div class="chart-title">{escape(title_prefix)} <b>{escape(title_bold)}</b></div>')
+    if selected is not None and selected not in {str(row["label"]) for row in rows}:
+        rows = rows + [{"label": selected, "value": None, "color": ""}]
     if not rows:
         return head + '<div class="no-data">No inventory matches these filters.</div></div>'
 
-    scale = max(abs(row["value"]) for row in rows) or 1.0
+    scale = max((abs(row["value"]) for row in rows if row["value"] is not None),
+                default=0.0) or 1.0
     bars = []
     for row in rows:
-        pct = abs(row["value"]) / scale * 100
-        color = "var(--neg)" if row["value"] < 0 else row["color"]
+        label, v = str(row["label"]), row["value"]
+        can, state = _pick_state(label, selected, pickable)
+        fill = ""
+        if v is not None:
+            color = "var(--neg)" if v < 0 else row["color"]
+            fill = (f'<span class="hbar-fill" style="background:{color};'
+                    f'width:{abs(v) / scale * 100:.1f}%"></span>')
         bars.append(
-            f'<div class="hbar-row" title="{escape(str(row["label"]))}: {fmt_fn(row["value"])}">'
-            f'<span class="hbar-label">{escape(str(row["label"]))}</span>'
-            '<span class="hbar-track">'
-            f'<span class="hbar-fill" style="background:{color};width:{pct:.1f}%"></span>'
-            "</span>"
-            f'<span class="hbar-val">{fmt_fn(row["value"])}</span>'
+            f'<div class="{_cls("hbar-row", state)}"'
+            f' title="{escape(f"{label}: {fmt_fn(v)}" + _pick_hint(can, state))}"'
+            f'{_pick_attrs(label, can, state, keyboard=True)}>'
+            f'<span class="hbar-label">{escape(label)}</span>'
+            f'<span class="hbar-track">{fill}</span>'
+            f'<span class="hbar-val">{fmt_fn(v)}</span>'
             "</div>"
         )
     return head + '<div class="hbars">' + "".join(bars) + "</div></div>"
@@ -1027,6 +1183,87 @@ def _mix_bar(row) -> str:
     )
 
 
+# Price Trend sparkline, after the autos dashboard's sparkline_svg
+# (autos-dashboard/fct_table.py). Same size, per-row min/max scaling, end dot,
+# <title> hover and hit-rect. Three differences: it plots Dealernet case price,
+# it colours by direction, and missing months are gaps rather than zeros.
+_SPARK_W, _SPARK_H, _SPARK_PAD = 96, 22, 3
+_SPARK_NA = '<span class="spark-na">Insufficient price history</span>'
+
+
+def _money0(v: float) -> str:
+    return f"${v:,.0f}"
+
+
+def _price_sparkline(trend) -> str:
+    """Inline SVG for one SKU's ``(months, prices)``, or the no-history note.
+
+    x is the month's slot in the fixed window, so a gap keeps its width. Present
+    months that sit next to each other are joined by a solid line; a gap is
+    bridged by a dotted line, and an isolated month is drawn as a dot. Fewer than two
+    priced months gives the note, because a single point has no trend.
+    Direction is the first priced month against the last.
+    """
+    if not isinstance(trend, tuple) or len(trend) != 2:
+        return _SPARK_NA
+    months, prices = trend
+    n = len(prices)
+    pts = [(i, float(v)) for i, v in enumerate(prices)
+           if v is not None and not pd.isna(v)]
+    if n < 2 or len(pts) < 2:
+        return _SPARK_NA
+
+    w, h, pad = _SPARK_W, _SPARK_H, _SPARK_PAD
+    lo = min(v for _i, v in pts)
+    hi = max(v for _i, v in pts)
+    span = hi - lo
+
+    def xy(i: int, v: float) -> tuple[float, float]:
+        x = pad + (w - 2 * pad) * i / (n - 1)
+        y = h / 2 if span <= 0 else pad + (h - 2 * pad) * (1 - (v - lo) / span)
+        return x, y
+
+    # Runs of consecutive month indices become one segment each.
+    runs, cur = [], [pts[0]]
+    for p in pts[1:]:
+        if p[0] == cur[-1][0] + 1:
+            cur.append(p)
+        else:
+            runs.append(cur)
+            cur = [p]
+    runs.append(cur)
+    # Dotted bridges across interior gaps, drawn first so the solid runs and
+    # dots paint over their ends. Leading/trailing empty months get none.
+    marks = []
+    for a, b in zip(runs, runs[1:]):
+        (x1, y1), (x2, y2) = xy(*a[-1]), xy(*b[0])
+        marks.append(f'<line class="spark-gap" x1="{x1:.1f}" y1="{y1:.1f}" '
+                     f'x2="{x2:.1f}" y2="{y2:.1f}"/>')
+    for run in runs:
+        coords = [xy(i, v) for i, v in run]
+        if len(coords) == 1:
+            x, y = coords[0]
+            marks.append(f'<circle class="spark-pt" cx="{x:.1f}" cy="{y:.1f}" r="1.5"/>')
+        else:
+            line = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+            marks.append(f'<polyline class="spark-line" points="{line}"/>')
+
+    (i0, first), (i1, last) = pts[0], pts[-1]
+    trend_cls = "up" if last > first else "down" if last < first else "flat"
+    tip = (f"Dealernet avg case price: {months[i0]:%b %y} {_money0(first)} → "
+           f"{months[i1]:%b %y} {_money0(last)}")
+    if first > 0:
+        tip += f" ({(last - first) / first * 100:+.0f}%)"
+    tip += f" · {len(pts)} of {n} months with sales"
+    tip = escape(tip)
+    lx, ly = xy(i1, last)
+    return (f'<svg class="spark {trend_cls}" width="{w}" height="{h}" '
+            f'viewBox="0 0 {w} {h}" role="img" aria-label="{tip}">'
+            f'<title>{tip}</title><rect class="spark-hit" width="{w}" height="{h}"/>'
+            + "".join(marks)
+            + f'<circle class="spark-dot" cx="{lx:.1f}" cy="{ly:.1f}" r="2.25"/></svg>')
+
+
 def _text_cell(key: str):
     def fn(row):
         v = row[key]
@@ -1062,9 +1299,59 @@ def _sum_total(key: str, fmt_fn):
 # two-row header, the body rows and the footer totals, so nothing can drift out
 # of alignment. Column ORDER is the workbook's, verbatim.
 # ══════════════════════════════════════════════════════════════════════════════
-def _col(key, header, td, sort_type, cell, total=None):
+def _col(key, header, td, sort_type, cell, total=None, *, tip=None, sortable=True):
+    """``tip`` becomes the header's hover text. ``sortable=False`` keeps a column
+    (the sparkline) out of the sort menu and makes its header inert."""
     return {"key": key, "header": header, "td": td, "sort": sort_type,
-            "cell": cell, "total": total}
+            "cell": cell, "total": total, "tip": tip, "sortable": sortable}
+
+
+# ── Tooltip copy ─────────────────────────────────────────────────────────────
+# Shared by the column headers, the KPI cards and the aging section so each
+# definition is written once.
+AGING_SOURCE_NOTE = (
+    "Aging is based on the street date recorded in Oracle item master (item EFF). "
+    "Recorded street dates may not reflect subsequent changes to actual release dates."
+)
+TIP_AGING = (
+    AGING_SOURCE_NOTE + " Buckets measure days from street date to today: 0-3 months "
+    "(up to 91 days), 3-6 (182), 6-12 (365), 12-24 (730), 24+ beyond that. Unknown = "
+    "no street date recorded."
+)
+TIP_DN_PRICE = (
+    "Average Dealernet case transaction price over all time, matched to the SKU "
+    "through the Dealernet SKU mapping on category, subcategory, box type and year "
+    "(exact year, else year-1, else year-2)."
+)
+TIP_PRICE_TREND = (
+    "Monthly average Dealernet case price over the trailing 12 months, ending at the "
+    "As Of month. Green = up and red = down, comparing the first and last months with "
+    "sales. Dotted segments = months with no Dealernet case sales. Per-case price, so changes in "
+    "on-hand quantity do not affect it."
+)
+TIP_INV_VALUE = (
+    "Inventory Valuation: Oracle book value, i.e. what the vault cost (on-hand cases x "
+    "Oracle unit cost). Differs from market value, which is what it would sell for."
+)
+TIP_MARKET_VALUE = (
+    "Current Market Value: on-hand cases x Dealernet case price, gross (no wholesale "
+    "discount). Covers priced SKUs only. " + TIP_DN_PRICE
+)
+TIP_WHOLESALE = (
+    "Wholesale Value: on-hand cases x Dealernet case price x 0.8 wholesale factor. "
+    "The margin columns are measured against this, not against gross market value."
+)
+TIP_AS_OF = (
+    "Month-end snapshot of Oracle inventory (quantity, cost, street date). "
+    "Dealernet prices and aging always reflect today; the Price Trend window ends "
+    "at the selected month."
+)
+
+TIP_UOM = (
+    "Case for -CSE and plain item numbers, Box for -DB. A Box row's quantity and "
+    "unit cost are converted to cases (boxes / boxes per case), so it is valued at "
+    "the Dealernet case price divided by boxes per case."
+)
 
 
 GROUPS = [
@@ -1075,20 +1362,26 @@ GROUPS = [
              lambda r: escape(str(r["product_name"] or "")) + _mix_bar(r)),
     ]),
     ("&#9670; Identity", "th-identity", [
+        _col("price_trend", "Price Trend (12 Mo)", "td-spark", "none",
+             lambda r: _price_sparkline(r.get("price_trend")),
+             tip=TIP_PRICE_TREND, sortable=False),
         _col("dealernet_name", "Dealernet Name", "td-left", "text", _text_cell("dealernet_name")),
         _col("box_type", "Box Type", "td-left", "text", _text_cell("box_type")),
         _col("item_number", "Item Number", "td-left td-code", "text", _text_cell("item_number")),
+        _col("uom", "UOM", "td-left td-muted", "text", _text_cell("uom"), tip=TIP_UOM),
         _col("brand_bucket", "Brand Bucket", "td-left td-muted", "text", _text_cell("brand_bucket")),
     ]),
     ("&#9670; Inventory", "th-inventory", [
         _col("quantity_cases", "Qty (Cases)", "", "num",
-             _num_cell("quantity_cases", tx.fmtq), _sum_total("quantity_cases", tx.fmtq)),
-        _col("street_date", "Street Date", "td-muted", "num", _date_cell("street_date")),
+             _num_cell("quantity_cases", tx.fmtq_cases), _sum_total("quantity_cases", tx.fmtq)),
+        _col("street_date", "Street Date", "td-muted", "num", _date_cell("street_date"),
+             tip=AGING_SOURCE_NOTE),
         _col("aging_bucket", "Aging Bucket", "td-left", "text",
-             lambda r: _aging_chip(r["aging_bucket"])),
+             lambda r: _aging_chip(r["aging_bucket"]), tip=TIP_AGING),
         _col("brand", "Brand", "td-left td-muted", "text", _text_cell("brand")),
         _col("inventory_value", "Inventory Value", "td-total", "num",
-             _num_cell("inventory_value", tx.fmt), _sum_total("inventory_value", tx.fmt)),
+             _num_cell("inventory_value", tx.fmt), _sum_total("inventory_value", tx.fmt),
+             tip=TIP_INV_VALUE),
     ]),
     ("&#9670; Pack Config", "th-pack", [
         _col("boxes_per_case", "Boxes / Case", "td-muted", "num", _num_cell("boxes_per_case", tx.fmt_int)),
@@ -1099,9 +1392,10 @@ GROUPS = [
         _col("unit_cost_per_case", "Unit Cost / Case", "", "num",
              _num_cell("unit_cost_per_case", tx.fmt)),
         _col("dealernet_price_per_case", "DN Price / Case", "", "num",
-             _num_cell("dealernet_price_per_case", tx.fmt)),
+             _num_cell("dealernet_price_per_case", tx.fmt), tip=TIP_DN_PRICE),
         _col("wholesale_value", "Wholesale Value", "", "num",
-             _num_cell("wholesale_value", tx.fmt), _sum_total("wholesale_value", tx.fmt)),
+             _num_cell("wholesale_value", tx.fmt), _sum_total("wholesale_value", tx.fmt),
+             tip=TIP_WHOLESALE),
     ]),
     ("&#9670; Margin", "th-margin", [
         # The footer % is Σprofit / Σwholesale from transforms.table_totals, not an
@@ -1126,7 +1420,7 @@ GROUPS = [
 COLUMNS = [c for _label, _css, cols in GROUPS for c in cols]
 COLUMN_BY_KEY = {c["key"]: c for c in COLUMNS}
 # Sort-menu options: the on-screen header paired with its column key.
-SORT_OPTIONS = [(c["key"], c["header"]) for c in COLUMNS]
+SORT_OPTIONS = [(c["key"], c["header"]) for c in COLUMNS if c["sortable"]]
 
 
 def _td_attr(col: dict) -> str:
@@ -1156,11 +1450,19 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
                 classes.append("td-total")
             if c["key"] == sort_col:
                 classes.append("sorted")
+            tip = f' title="{escape(c["tip"])}"' if c["tip"] else ""
+            if not c["sortable"]:
+                # No data-sort: interactive.table binds clicks only to
+                # th[data-sort], so this header is inert.
+                classes.append("no-sort")
+                cls = f' class="{" ".join(classes)}"'
+                chead.append(f'<th{cls}{tip}>{c["header"]}</th>')
+                continue
             cls = f' class="{" ".join(classes)}"' if classes else ""
             arrow = ("↑" if sort_asc else "↓") if c["key"] == sort_col else "↕"
             dim = "" if c["key"] == sort_col else ' style="opacity:.3"'
             chead.append(
-                f'<th{cls} data-sort="{escape(c["key"])}">{c["header"]}'
+                f'<th{cls}{tip} data-sort="{escape(c["key"])}">{c["header"]}'
                 f'<span class="sort-arrow"{dim}>{arrow}</span></th>'
             )
     ghead.append("</tr>")
@@ -1221,7 +1523,8 @@ def detail_panel_html(row) -> str:
         + cell("Mapping Status", _price_source_pill(row))
         + cell("Aging Bucket", _aging_chip(row["aging_bucket"]))
         + cell("Street Date", tx.fmt_date(row["street_date"]))
-        + cell("Qty (Cases)", tx.fmtq(row["quantity_cases"]))
+        + cell("UOM", escape(str(row.get("uom") or "")) or _null_cell())
+        + cell("Qty (Cases)", tx.fmtq_cases(row["quantity_cases"]))
         + cell("Pack Config", pack)
         + cell("Inventory Value", tx.fmt(row["inventory_value"]), "var(--gold)")
         + cell("Wholesale Value", tx.fmt(row["wholesale_value"]), "var(--accent2)")

@@ -79,6 +79,18 @@ def fmtq(v) -> str:
     return f"{_jsround(v):,}"
 
 
+def fmtq_cases(v) -> str:
+    """Per-row case quantity: whole as ``1,234``, a fractional -DB case
+    equivalent as up to 2 decimals (``1.25``, ``0.45``) rather than rounding a
+    few boxes down to ``0``."""
+    if _is_null(v):
+        return NULL_CELL
+    v = float(v)
+    if abs(v - round(v)) < 1e-9:
+        return fmtq(v)
+    return f"{v:,.2f}".rstrip("0").rstrip(".")
+
+
 def fmtq_abbr(v) -> str:
     """Abbreviated quantity: ``1.2M`` / ``12K`` / ``123``.
 
@@ -241,7 +253,7 @@ def canonical_brand(s: pd.Series) -> pd.Series:
     COALESCE already sets (README caveat 3).
 
     Deliberately does NOT touch ``brand_bucket``: that column is keyed on the
-    RAW brand in SQL, and Sigma buckets CHP as 'Other' while bucketing UEFA
+    RAW brand in SQL, and the workbook buckets CHP as 'Other' while bucketing UEFA
     CHAMPIONS LEAGUE as 'Soccer' (likewise TRB vs TOP RANK BOXING). Re-deriving
     the bucket from the canonical name here would move ~$167k out of 'Other'
     into 'Soccer' — defensible in the abstract, but it breaks brand-bucket
@@ -371,10 +383,10 @@ def stat_cards(df: pd.DataFrame) -> dict:
     Three subtleties carried over from the workbook on purpose:
 
     * The market figures read ``market_value`` (GROSS ``dn_price x qty``), not
-      ``wholesale_value``. Sigma applies its 0.8 Dealernet discount in the
+      ``wholesale_value``. The workbook applies its 0.8 Dealernet discount in the
       WHOLESALE VALUE table column and NOT in these KPIs; sourcing them from the
       discounted column understates both by 20%. Verified against the workbook
-      2026-09-15. Do not "unify" the two bases — the asymmetry is Sigma's.
+      2026-09-15. Do not "unify" the two bases — the asymmetry is the workbook's.
     * ``margin`` nets the market value of PRICED SKUs against the valuation of
       ALL SKUs, so unpriced inventory drags it down. That is the workbook's own
       formula, not an oversight here.
@@ -401,15 +413,18 @@ def stat_cards(df: pd.DataFrame) -> dict:
     }
 
 
-def aging_composition(df: pd.DataFrame, value_col: str) -> list[dict]:
+def aging_composition(df: pd.DataFrame, value_col: str, *,
+                      selected: str | None = None) -> list[dict]:
     """Rows for one aging donut: every bucket, in ramp order, zero-filled.
 
     Buckets with no rows are kept at 0 so the legend is a stable five (or six)
-    entries regardless of the filter. 'Unknown' appears only if present.
+    entries regardless of the filter. 'Unknown' appears only if present, or
+    when it is the chart's ``selected`` bucket, so a picked 'Unknown' always
+    keeps a legend row to click off again.
     """
     grouped = df.groupby("aging_bucket", observed=False)[value_col].sum()
     buckets = list(AGING_ORDER)
-    if float(grouped.get(AGING_UNKNOWN, 0.0)) != 0.0:
+    if float(grouped.get(AGING_UNKNOWN, 0.0)) != 0.0 or selected == AGING_UNKNOWN:
         buckets.append(AGING_UNKNOWN)
     return [{"label": b, "value": float(grouped.get(b, 0.0)), "color": AGING_COLOR[b]}
             for b in buckets]
@@ -478,6 +493,7 @@ _EXPORT_COLS = [
     ("dealernet_name", "Dealernet Name"),
     ("box_type", "Box Type"),
     ("item_number", "Item Number"),
+    ("uom", "UOM"),
     ("brand_bucket", "Brand Bucket"),
     ("quantity_cases", "Qty (Cases)"),
     ("street_date", "Street Date"),

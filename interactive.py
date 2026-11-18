@@ -1,4 +1,5 @@
-"""The clickable, sortable product table, via ``st.components.v2``.
+"""The clickable, sortable product table and the click-to-filter charts, via
+``st.components.v2``.
 
 Custom Components v2 (Streamlit >= 1.51) render frameless with bidirectional
 data flow. The component is defined with inline HTML/CSS/JS only, which is the
@@ -19,12 +20,21 @@ Two triggers travel back to Python:
     a ``thead th[data-sort]`` click — the column key to sort by. This is what
     keeps the template's sortable headers working without inline ``onclick``
     handlers, which the SiS content-security policy rejects.
+
+The chart component is ONE definition mounted once per chart, under distinct
+keys, and sends one trigger:
+
+``pick``
+    a click, or Enter / Space, on any ``[data-pick]`` element (a donut arc, a
+    legend row, a bar row) — the category label, which the app applies as that
+    chart's page filter. Its SVG is set through ``innerHTML`` in the shadow
+    root, so ``st.html``'s DOMPurify never sees it.
 """
 from __future__ import annotations
 
 import streamlit as st
 
-from style import TABLE_CSS
+from style import CHART_CSS, TABLE_CSS
 
 _SHELL_HTML = '<div class="fct"><div class="mount"></div></div>'
 
@@ -92,3 +102,46 @@ def table(html: str, *, key: str, nonce: str = "", scroll: bool = False,
     sort_col = sort_raw.split("#", 1)[0] if isinstance(sort_raw, str) else None
     selected = res.get("select")
     return (selected if isinstance(selected, str) else None), sort_col
+
+
+# Re-runs whenever the mounted HTML changes: re-render the chart and rebind the
+# listeners. Only [data-pick] elements are bound, so a label the app left
+# unpickable is inert. Enter / Space on a focused row does what a click does.
+_CHART_JS = """
+export default function ({ data, setTriggerValue, parentElement }) {
+  const mount = parentElement.querySelector('.mount');
+  mount.innerHTML = data.html;
+  // Date.now() plus a counter makes every click a NEW value, so re-picking the
+  // same label (on, off, on) still reaches Python. The counter alone would not
+  // do: it resets whenever this function re-runs, which is on every data change,
+  // so "label#1" would recur after a pick and unpick round trip.
+  let n = 0;
+  const fire = (el) => setTriggerValue('pick',
+      el.getAttribute('data-pick') + '#' + Date.now() + '.' + (++n));
+  mount.querySelectorAll('[data-pick]').forEach((el) => {
+    el.addEventListener('click', () => fire(el));
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fire(el); }
+    });
+  });
+}
+"""
+
+# One definition, mounted once per chart. The mount's default height="content"
+# sizes the frameless host to the card, so no explicit height is needed.
+_chart_renderer = st.components.v2.component("vault_chart", html=_SHELL_HTML,
+                                              css=CHART_CSS, js=_CHART_JS)
+
+
+def chart(html: str, *, key: str) -> str | None:
+    """Mount one chart; return the clicked category label, or ``None``.
+
+    A transient trigger, like the table's: non-``None`` only on the script run
+    caused by the click. ``key`` must be unique per chart, and must not start
+    with ``f_`` or ``sort_``: the widget CSS matches those prefixes.
+    """
+    res = _chart_renderer(key=key, data={"html": html}, on_pick_change=lambda: None)
+    raw = res.get("pick")          # .get(): see the comment in table()
+    # Strip the "#time.counter" suffix added in JS. rsplit, so a "#" inside a
+    # label could never truncate it.
+    return raw.rsplit("#", 1)[0] if isinstance(raw, str) else None

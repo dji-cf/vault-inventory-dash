@@ -590,7 +590,7 @@ td.no-data:first-child { position: static; max-width: none; }
 
 <main>
 
-  <!-- ══ KPI ROW — the 6 Sigma KPI elements, in Sigma's order ══ -->
+  <!-- ══ KPI ROW — the 6 workbook KPI elements, in the workbook's order ══ -->
   <div class="stat-cards" id="stat-cards"></div>
 
   <!-- ══ CONTEXT ECHO ══ -->
@@ -617,7 +617,7 @@ td.no-data:first-child { position: static; max-width: none; }
   <!-- ══ SHARED AGING ENCODING — the ramp used by both donuts and the table chips ══ -->
   <div class="legend" id="aging-legend"></div>
 
-  <!-- ══ AGING COMPOSITION — Sigma elements 4Lyzu8Qv_y / pdEjMAfSb_ ══ -->
+  <!-- ══ AGING COMPOSITION — workbook elements 4Lyzu8Qv_y / pdEjMAfSb_ ══ -->
   <div class="section-label">AGING COMPOSITION</div>
   <div class="chart-grid">
     <div class="chart-wrap">
@@ -630,7 +630,7 @@ td.no-data:first-child { position: static; max-width: none; }
     </div>
   </div>
 
-  <!-- ══ INVENTORY BY BRAND — Sigma elements DGZfr6gxTx / 60K3IgKTBo.
+  <!-- ══ INVENTORY BY BRAND — workbook elements DGZfr6gxTx / 60K3IgKTBo.
           Sorted bars, not donuts: Brand Bucket has 10 categories. ══ -->
   <div class="section-label">INVENTORY BY BRAND</div>
   <div class="chart-grid">
@@ -644,7 +644,7 @@ td.no-data:first-child { position: static; max-width: none; }
     </div>
   </div>
 
-  <!-- ══ PRODUCT DETAIL — Sigma element z10oydAU5w, all 22 display columns ══ -->
+  <!-- ══ PRODUCT DETAIL — workbook element z10oydAU5w, all 22 display columns ══ -->
   <div class="section-label">PRODUCT DETAIL</div>
   <div class="table-action-bar">
     <span class="sort-label" id="table-note"></span>
@@ -669,7 +669,7 @@ td.no-data:first-child { position: static; max-width: none; }
 <script>
 /* ═══════════════════════════════════════════════════════════════════════════
    MOCK DATA — the single data source for this template.
-   Real category labels and dataset scale come from the Sigma workbook
+   Real category labels and dataset scale come from the source workbook
    (8d898107-2c74-41a7-94b7-15909b773301, element NVWxD6IuSz):
      238 SKUs · 126 products · 31 brands · 15 box types · 11,292 cases
    The two breakdowns below are SKU counts (each sums to 238), NOT case counts:
@@ -728,7 +728,7 @@ const MOCK = [
   { product:'2026 Topps Tennis Chrome Hobby',          dnName:'Topps Tennis Chrome 2026',           boxType:'Hobby',     item:'TEN26-HOB',  brand:'ASSOCIATION OF TENNIS PROFESSIONALS',  brandBucket:'Tennis',         qtyCases:152,  street:'2026-07-05', aging:'0-3 Months',   boxesPerCase:12, packsPerBox:12, cardsPerPack:4,  unitCost:2890, dnPrice:3940, dnCount:4,  dnLatest:'2026-08-30' },
 ];
 
-/* Derive the measures Sigma computes downstream of the source columns, so the
+/* Derive the measures the workbook computes downstream of the source columns, so the
    mock array stays small and internally consistent. */
 MOCK.forEach(d => {
   d.mappingStatus  = d.dnPrice === null ? 'No Price' : 'Mapped';
@@ -818,7 +818,7 @@ function esc(s) {
    two-row header, the body rows and the footer totals from one definition, so
    the port maps onto _col_groups() / _table_html() with no restructuring.
 
-   Column ORDER is Sigma's, verbatim, from element z10oydAU5w.
+   Column ORDER is the workbook's, verbatim, from element z10oydAU5w.
    ═══════════════════════════════════════════════════════════════════════════ */
 const GROUPS = [
   /* The anchor column sits outside every band — black header, pinned, and it
@@ -1000,7 +1000,7 @@ function updateContextBar(anyFilter) {
 }
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   HEADER + KPI CARDS — the 6 Sigma KPI elements, in Sigma's order
+   HEADER + KPI CARDS — the 6 workbook KPI elements, in the workbook's order
    ═══════════════════════════════════════════════════════════════════════════ */
 function renderHeaderMeta() {
   document.getElementById('hdr-asof').textContent = META.asOfLabel;
@@ -1020,7 +1020,7 @@ function renderStats() {
   const cases    = sum(VIEW, 'qtyCases');
   const invVal   = sum(VIEW, 'invValue');
   const mktVal   = sum(VIEW, 'wholesaleValue');
-  /* Sigma's own formula for element id4BY_TkHn:
+  /* The workbook's own formula for element id4BY_TkHn:
        Sum(DN Price x Qty) - Sum(Inventory Value)
      Note it nets market value for PRICED SKUs against the valuation of ALL
      SKUs, so unpriced inventory drags it down. Mirrored deliberately. */

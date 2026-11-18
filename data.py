@@ -144,6 +144,7 @@ _NUMERIC_COLS = (
 _TEXT_COLS = (
     "item_number",
     "item_key",
+    "uom",
     "product_name",
     "brand",
     "brand_bucket",
@@ -167,7 +168,7 @@ def load_snapshot_dates() -> list[date]:
 
 @st.cache_data(ttl=_TTL, show_spinner="Loading vault inventory…")
 def load_inventory(as_of: date | None = None) -> tuple[pd.DataFrame, datetime]:
-    """The full SKU-grain snapshot, one row per ``item_key``.
+    """The full SKU-grain snapshot, one row per ``item_number``.
 
     Returns ``(df, pulled_at)``. ``pulled_at`` is the UTC instant the SELECT
     actually ran, captured INSIDE the cached body so a cache HIT keeps the
@@ -191,7 +192,7 @@ def load_inventory(as_of: date | None = None) -> tuple[pd.DataFrame, datetime]:
     # ratio columns (margin_pct, markup_multiple) are deliberately NOT filled —
     # NULL there means "unpriced", which must render as an em dash, not 0%.
     # market_value and wholesale_value are likewise left NULL for unpriced rows:
-    # pandas .sum() skips NaN, which is exactly Sigma's NULL-skipping Sum, so
+    # pandas .sum() skips NaN, which is exactly the workbook's NULL-skipping Sum, so
     # filling them with 0.0 would change nothing but lose the "unpriced" signal.
     for c in ("quantity_cases", "inventory_value"):
         if c in df.columns:
@@ -231,3 +232,28 @@ def load_inventory(as_of: date | None = None) -> tuple[pd.DataFrame, datetime]:
                         na_position="last").reset_index(drop=True)
 
     return df, pulled_at
+
+
+@st.cache_data(ttl=_TTL, show_spinner="Loading Dealernet price history…")
+def load_dn_price_history(as_of: date | None = None) -> dict[str, tuple[list[date], list[float]]]:
+    """Monthly Dealernet case price per SKU for the Price Trend sparkline.
+
+    Returns ``{item_key: (months, prices)}``. ``months`` is the fixed 12-month
+    window from ``queries.trend_months(as_of)``, oldest first. ``prices`` is
+    aligned to it, with NaN for a month that had no Dealernet case orders. Gaps
+    are never filled with 0, because a zero would read as a price collapse. SKUs
+    with no orders in the window are absent; the renderer treats a missing key
+    as "Insufficient price history".
+    """
+    months = queries.trend_months(as_of)
+    df = _connection().query(queries.dn_price_history_sql(as_of), ttl=_TTL)
+    if df.empty:
+        return {}
+    df.columns = [c.lower() for c in df.columns]
+    df["month_start"] = pd.to_datetime(df["month_start"], errors="coerce").dt.date
+    df["case_price"] = pd.to_numeric(df["case_price"], errors="coerce")
+    grid = (df.pivot_table(index="item_key", columns="month_start",
+                           values="case_price", aggfunc="mean")
+              .reindex(columns=months))
+    return {str(k): (months, [float(v) for v in vals])
+            for k, vals in zip(grid.index, grid.to_numpy())}

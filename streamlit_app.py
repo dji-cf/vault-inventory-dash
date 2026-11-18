@@ -2,7 +2,8 @@
 
 A Streamlit port of ``vault_inventory_dashboard.html``, in the template's own
 order: header → KPI cards → context echo → filters → aging composition →
-inventory by brand → product detail → row drill-down.
+inventory by brand → product detail → row drill-down. The four charts are
+click-to-filter: a slice, legend row or bar sets (or clears) its dropdown.
 
 Two intentional departures from the template, both flagged in its own comments:
 
@@ -59,6 +60,16 @@ if df_all.empty:
     st.stop()
 df_all, hidden_empty = tx.drop_empty_skus(df_all)
 
+# Price Trend sparkline: (months, prices) per SKU from a separate, cached
+# query. If it fails, the dashboard still renders and every trend cell reads
+# "Insufficient price history" rather than taking the table down with it.
+try:
+    _price_hist = data.load_dn_price_history(as_of)
+    trend_error = None
+except Exception as exc:  # noqa: BLE001 - degrade the one column, not the page
+    _price_hist, trend_error = {}, exc
+df_all = df_all.assign(price_trend=df_all["item_key"].astype(str).map(_price_hist))
+
 # ── session state ────────────────────────────────────────────────────────────
 # Public widget keys are plain names; `_{key}_last` shadows a segmented control's
 # last good value so `_sticky` can restore it (see below).
@@ -68,10 +79,24 @@ ss.setdefault("f_search", "")
 for _key, _col, _all_label in tx.FILTER_SPECS:
     ss.setdefault(_key, "")
 ss.setdefault("sort_col", "inventory_value")   # the gold column, descending
+if ss["sort_col"] not in dict(style.SORT_OPTIONS):
+    ss["sort_col"] = "inventory_value"
 ss.setdefault("sort_dir", "↓ Desc")
 ss.setdefault("_sort_dir_last", ss["sort_dir"])
 ss.setdefault("selected_item", "—")
 ss.setdefault("rows", 25)
+
+# A chart click cannot write its filter where it is read: by then that filter's
+# selectbox has been built, and writing a widget's key after it exists raises
+# StreamlitWidgetAlreadyInstantiatedError. So _chart() stashes the pick in this
+# plain key, the run ends in a rerun, and the pick is applied HERE, before any
+# widget exists, as a toggle: picking the active label clears it, and a second
+# brand replaces the first. It lands before the reset loop below, so a label
+# that is not a valid option is still blanked there.
+_pp = ss.pop("_pending_pick", None)
+if _pp is not None:
+    _fkey, _label = _pp
+    ss[_fkey] = "" if ss[_fkey] == _label else _label
 
 OPTIONS = tx.filter_options(df_all)
 
@@ -101,6 +126,29 @@ def _clear_filters() -> None:
     for key, _col, _all_label in tx.FILTER_SPECS:
         ss[key] = ""
     ss["selected_item"] = "—"
+
+
+def _chart(html: str, *, key: str, fkey: str) -> None:
+    """Mount one click-to-filter chart; a click becomes filter ``fkey``.
+
+    The pick is stashed in ``_pending_pick`` and applied at the top of the next
+    run (see above), never written to ``fkey`` here. The rerun that applies it
+    fires at the END of this run, not here: see the last lines of the script.
+    """
+    pick = interactive.chart(html, key=key)
+    if pick is not None and pick in OPTIONS[fkey]:   # belt and braces
+        ss["_pending_pick"] = (fkey, pick)
+
+
+def _pickable(frame: pd.DataFrame, fkey: str, col: str) -> frozenset[str]:
+    """Labels a chart click may pick: a dropdown option WITH rows in ``frame``.
+
+    ``frame`` is the chart's own cross-filtered frame, so the page after a pick
+    is that frame narrowed to the label, which is never empty. It also keeps the
+    donut's zero-filled legend rows from filtering to nothing. The builders keep
+    the selected label clickable whatever this returns.
+    """
+    return frozenset(OPTIONS[fkey]) & frozenset(frame[col].astype(str).unique())
 
 
 # Approximate row / (header + footer) heights for the custom table, used to turn
@@ -163,7 +211,8 @@ with map_slot:
     m5.selectbox(
         "As of", ASOF_OPTS, key="as_of", label_visibility="collapsed",
         format_func=lambda v: v if v == _LIVE else f"As of {v:%b} {v.day}, {v:%Y}",
-        help="Live = current open record; a month-end shows the inventory as it stood that day",
+        help=("Live = current open record; a month-end shows the inventory as it stood "
+              "that day. " + style.TIP_AS_OF),
     )
     with m4:
         if st.button("↻ Refresh", key="refresh", width="stretch",
@@ -192,51 +241,80 @@ if flt.empty:
     st.warning("No SKUs match these filters. Clear one to bring rows back.")
     st.stop()
 
-# Two honest caveats about the figures above, rather than leaving the reader to
-# discover them. Both were confirmed against the source data.
+# An honest caveat about the figures above, rather than leaving the reader to
+# discover it. Confirmed against the source data.
 notes = []
 zero_qty = tx.nonpositive_qty_count(flt)
 if zero_qty:
     notes.append(
         f"**{zero_qty} of {len(flt)} SKUs carry no positive on-hand quantity.** The query "
-        "keeps every `-CSE` / `-DB` row regardless of quantity to match Sigma, so these are "
-        "expected. Charts scale by absolute value so a negative bucket stays visible."
+        "keeps every `-CSE` / `-DB` row regardless of quantity by design, so these are "
+        "expected. Charts scale by absolute value so a negative bucket stays visible. "
+        "`-CSE` and `-DB` are separate SKUs; a `-DB` (UOM Box) quantity is shown as "
+        "case equivalents (boxes / boxes per case)."
     )
-if cards["markup"] is not None and cards["markup"] >= 5:
-    notes.append(
-        f"**Unrealized Gross Margin implies a {tx.fmt_mult(cards['markup'])} blended markup.** "
-        "This is concentrated in premium box types (Sapphire, Delight) where the Oracle unit "
-        "cost looks like a per-box figure against a per-case Dealernet price. Sort by "
-        "*Markup Multiple* — available in the export — to see the outliers. Treat the margin "
-        "card as an upper bound until that unit mismatch is resolved upstream."
-    )
+# The blended-markup caveat lives in MARGIN_CAVEAT.md, not in the GUI.
 if notes:
     st.caption("  \n".join(notes))
 
+# ── charts: click to filter ──────────────────────────────────────────────────
+# A click on an arc, a legend row or a bar sets the same filter as its dropdown
+# (f_aging, f_brand_bucket), so the dropdown, the FILTERED badge and ✕ Clear
+# follow with no extra wiring. Each chart is drawn from the page frame with ITS
+# OWN filter cleared: picking Baseball highlights one bar rather than collapsing
+# the brand chart to it, and the rest of the page narrows. Mapping and search
+# still apply to every chart, as they always have.
+def _frame_without(fkey: str) -> pd.DataFrame:
+    if not ss[fkey]:
+        return flt
+    return tx.apply_filters(df_all, mapping=mapping_code, search=ss["f_search"],
+                            selections={**selections, fkey: ""})
+
+
+aging_frame = _frame_without("f_aging")
+brand_frame = _frame_without("f_brand_bucket")
+
 # ── aging composition ────────────────────────────────────────────────────────
-style.render(style.section_label_html("Aging Composition"), style.legend_html())
+style.render(style.section_label_html("Aging Composition"), style.legend_html(),
+             style.aging_note_html())
+sel_aging = ss["f_aging"] or None
+pick_aging = _pickable(aging_frame, "f_aging", "aging_bucket")
 a1, a2 = st.columns(2)
-# raw=True: these are the only SVG on the page, and st.html's DOMPurify profile
-# carries no svg tag set, so the rings would be stripped. See style.render().
-style.render(style.donut_card_html(
-    "Aging composition by", "# of Cases",
-    tx.aging_composition(flt, "quantity_cases"), tx.fmtq_abbr, "Cases"),
-    container=a1, raw=True)
-style.render(style.donut_card_html(
-    "Aging composition by", "Inventory Value",
-    tx.aging_composition(flt, "inventory_value"), tx.fmt_abbr, "Value"),
-    container=a2, raw=True)
+# The SVG renders inside the chart component's shadow root, set via innerHTML,
+# so st.html's DOMPurify (which strips svg) never touches it.
+with a1:
+    _chart(style.donut_card_html(
+        "Aging composition by", "# of Cases",
+        tx.aging_composition(aging_frame, "quantity_cases", selected=sel_aging),
+        tx.fmtq_abbr, "Cases", tip=style.TIP_AGING,
+        selected=sel_aging, pickable=pick_aging),
+        key="chart_aging_cases", fkey="f_aging")
+with a2:
+    _chart(style.donut_card_html(
+        "Aging composition by", "Inventory Value",
+        tx.aging_composition(aging_frame, "inventory_value", selected=sel_aging),
+        tx.fmt_abbr, "Value", tip=style.TIP_AGING,
+        selected=sel_aging, pickable=pick_aging),
+        key="chart_aging_value", fkey="f_aging")
 
 # ── inventory by brand ───────────────────────────────────────────────────────
 # Sorted bars, not donuts: Brand Bucket has 10 categories.
 style.render(style.section_label_html("Inventory by Brand"))
+sel_brand = ss["f_brand_bucket"] or None
+pick_brand = _pickable(brand_frame, "f_brand_bucket", "brand_bucket")
 b1, b2 = st.columns(2)
-style.render(style.hbars_card_html(
-    "Inventory by brand —", "# of Cases",
-    tx.brand_composition(flt, "quantity_cases"), tx.fmtq), container=b1)
-style.render(style.hbars_card_html(
-    "Inventory by brand —", "Inventory Value",
-    tx.brand_composition(flt, "inventory_value"), tx.fmt_abbr), container=b2)
+with b1:
+    _chart(style.hbars_card_html(
+        "Inventory by brand —", "# of Cases",
+        tx.brand_composition(brand_frame, "quantity_cases"), tx.fmtq,
+        selected=sel_brand, pickable=pick_brand),
+        key="chart_brand_cases", fkey="f_brand_bucket")
+with b2:
+    _chart(style.hbars_card_html(
+        "Inventory by brand —", "Inventory Value",
+        tx.brand_composition(brand_frame, "inventory_value"), tx.fmt_abbr,
+        selected=sel_brand, pickable=pick_brand),
+        key="chart_brand_value", fkey="f_brand_bucket")
 
 # ── product detail ───────────────────────────────────────────────────────────
 style.render(style.section_label_html("Product Detail"))
@@ -280,11 +358,15 @@ clicked, sort_click = interactive.table(
 )
 if hidden_empty:
     st.caption(f"{hidden_empty} SKUs with 0 quantity and $0 cost are hidden.")
+if trend_error is not None:
+    st.caption(f"Price Trend unavailable: the Dealernet history query failed "
+               f"({type(trend_error).__name__}). Hit Refresh to retry.")
 
 # A header click re-sorts; clicking the ACTIVE column flips direction, matching
 # the template's sortBy(). A fresh column starts ascending for text and
 # descending for numbers, which is the useful default in each case.
-if sort_click and sort_click in style.COLUMN_BY_KEY:
+if (sort_click and sort_click in style.COLUMN_BY_KEY
+        and style.COLUMN_BY_KEY[sort_click]["sortable"]):
     if sort_click == sort_col:
         ss["sort_dir"] = _DESC if sort_asc else _ASC
     else:
@@ -312,3 +394,10 @@ if ss["selected_item"] != "—":
     match = view[view["item_number"].astype(str) == ss["selected_item"]]
     if not match.empty:
         style.render(style.detail_panel_html(match.iloc[0]))
+
+# A chart pick reruns HERE, after every widget has been drawn, not where it was
+# clicked. st.rerun() counts as a finished run, so Streamlit then drops the state
+# of every widget the run did not reach: a rerun from the charts would reset the
+# sort controls and rows-per-view and close the drill-down below them.
+if "_pending_pick" in ss:
+    st.rerun()

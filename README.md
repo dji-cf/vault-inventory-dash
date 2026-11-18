@@ -1,7 +1,7 @@
 # Vault Inventory / Dealernet — inventory dashboard
 
 A Streamlit port of `vault_inventory_dashboard.html`, driven by a single
-Sigma-validated query that joins the Oracle vault inventory snapshot to
+workbook-validated query that joins the Oracle vault inventory snapshot to
 Dealernet case prices. Deploys to Streamlit-in-Snowflake on the container
 runtime.
 
@@ -22,7 +22,10 @@ HTML disagree on how something looks, the HTML is right.
 
 Filters: a mapping toggle (ALL / MAPPED / NO PRICE), free-text search over
 product name and item number, and five dropdowns (brand bucket, aging bucket,
-street year, box type, price source).
+street year, box type, price source). The charts are a second way in: clicking
+an aging slice or legend row, or a brand bar, sets that dropdown (clicking it
+again clears it). Each chart ignores its own filter, so it keeps showing every
+bucket with the pick highlighted while the rest of the page narrows.
 
 ## Data model
 
@@ -45,7 +48,7 @@ what the fallback recovers. `year_priority` records which tier won and dedupes t
 one price per SKU; `year_match_type` surfaces it.
 
 **The 0.8 wholesale factor, and where it does *not* apply.** There are two value
-measures because Sigma has two:
+measures because the workbook has two:
 
 - `market_value = quantity × dn_case_price` — **gross**, un-rounded. Feeds the
   *Current Market Value* and *Unrealized Gross Margin* KPI cards.
@@ -59,12 +62,13 @@ below before changing either basis.
 
 ## Known data caveats
 
-These are surfaced in the UI rather than smoothed over. Both were confirmed
-against the source data.
+These are documented rather than smoothed over, and all were confirmed against
+the source data. Caveat 1 is also shown in the UI; caveat 2 is documented in
+`MARGIN_CAVEAT.md` only.
 
 **1. ~36 SKUs carry no positive on-hand quantity.** The query deliberately keeps
 every `-CSE` / `-DB` row regardless of quantity, while plain item numbers need a
-positive quantity — that is what reconciles the SKU count to Sigma's 238. Zero
+positive quantity — that is what reconciles the SKU count to the workbook's 238. Zero
 and negative rows are therefore expected. Charts scale by *absolute* value and
 tint negative bars red so a negative bucket stays visible; the donut ring is
 scaled by the positive total while its centre shows the true net.
@@ -75,10 +79,10 @@ box types — `Sapphire` and `Delight` — where the Oracle unit cost looks like
 **per-box** figure measured against a **per-case** Dealernet price. Worst case
 observed: 2025/26 NBA Bowman Sapphire at $266/case Oracle cost vs a $27,241
 Dealernet case price, 82×. Until that unit mismatch is resolved upstream, treat
-*Current Market Value* and *Unrealized Gross Margin* as upper bounds. The app
-prints a caption saying so whenever the blended markup exceeds 5×.
+*Current Market Value* and *Unrealized Gross Margin* as upper bounds. The app no
+longer shows a caption for this; the full note is in `MARGIN_CAVEAT.md`.
 
-Note this is Sigma's number too, so matching it is correct even though the
+Note this is the workbook's number too, so matching it is correct even though the
 economics are questionable — the fix belongs upstream in Oracle, not here.
 
 **3. `brand_bucket` folds every unmapped brand into `'Other'`.** The bucket is a
@@ -99,11 +103,11 @@ The verbatim value survives as `brand_oracle` and as the export's
 *Brand (Oracle raw)* column.
 
 This is deliberately an **app-layer** step, not a `queries.py` change — the SQL
-stays reconciled to Sigma and its own 31-brand figure stays true. Two
+stays reconciled to the workbook and its own 31-brand figure stays true. Two
 consequences to know:
 
 * `brand_bucket` still keys off the raw brand, so it is untouched and the
-  brand-bucket bars stay bit-for-bit identical to Sigma. `brand_mapping` maps
+  brand-bucket bars stay bit-for-bit identical to the workbook. `brand_mapping` maps
   `CHP` → `Other` but `UEFA CHAMPIONS LEAGUE` → `Soccer` (and `TRB` → `Other`
   while `TOP RANK BOXING` → `Contact Sports`), so the merged `CHP` brand
   legitimately shows **both** `Soccer` (8 SKUs) and `Other` (13 SKUs) in the
@@ -120,12 +124,12 @@ unpriced inventory drags it down. The markup chip beside it uses priced rows for
 both numerator and denominator. That asymmetry is the workbook's own formula and
 is reproduced on purpose.
 
-**5. Two value bases, because Sigma has two.** The *Current Market Value* and
+**5. Two value bases, because the workbook has two.** The *Current Market Value* and
 *Unrealized Gross Margin* KPIs read `market_value`, the **gross**
 `dn_price × qty`. The table's `WHOLESALE VALUE` column — and the potential
 profit, margin $/case, markup multiple and margin % derived from it — read
-`wholesale_value`, which applies a **0.8** Dealernet wholesale discount. Sigma
-draws exactly that line: its KPI is a plain `Sum([Dealernet Price per Case] *
+`wholesale_value`, which applies a **0.8** Dealernet wholesale discount. The
+workbook draws exactly that line: its KPI is a plain `Sum([Dealernet Price per Case] *
 [Quantity Cases])` while its `WHOLESALE_VALUE` column carries the 0.8. Sourcing
 the KPIs from the discounted column understates both by 20% (it did, until
 2026-09-15). Do not "unify" the two bases.
@@ -179,8 +183,8 @@ margin $/case `3,743.74`, markup `13.89`, margin % `0.928`, `386` listings,
 
 Everything above was verified against the Sigma prod workbook column-for-column
 on **2026-09-15**, including all 238 aging-bucket assignments and all 31
-brand→bucket mappings. The SQL reproduces Sigma exactly, so it is not the place
-to look first for a Sigma mismatch — check the aggregation in
+brand→bucket mappings. The SQL reproduces it exactly, so it is not the place
+to look first for a workbook mismatch — check the aggregation in
 `transforms.stat_cards` instead.
 
 The brand merge of caveat 3b sits **downstream** of that reconciliation: it
@@ -200,6 +204,25 @@ with no transaction-date window. The counts and the valuation should hold.
 # from c:\Users\dji\dashboards\vault-inventory-dash
 & .venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```
+
+### macOS
+
+```bash
+# one-time: Python 3.12 venv via uv (no admin rights or Homebrew needed)
+pip3 install --user uv            # or: curl -LsSf https://astral.sh/uv/install.sh | sh
+uv python install 3.12
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -r pyproject.toml
+
+# each run: opens on http://localhost:8501
+./run_local.sh
+```
+
+`run_local.sh` sets `SNOWFLAKE_DEFAULT_CONNECTION_NAME` to the
+`rea28857-fanatics_collectibles_prod` entry in `~/.snowflake/connections.toml`;
+export a different name first to override it. The connection signs in through
+the browser (`oauth_authorization_code`). If queries fail with "does not exist
+or not authorized", add `role = "POWER_ANALYST_ORACLE_PROD"` to that entry.
 
 Defaults are the `FANATICS_COLLECTIBLES_PROD` connection and the
 `ANALYTICS_WAREHOUSE` warehouse, both hardcoded in `data.py`, so no env vars are
@@ -299,7 +322,7 @@ app dies on first import, so confirm the artifact list after adding a module.
 
 | HTML | Here | Why |
 |---|---|---|
-| `wholesale = dnPrice × qty` | `market_value` gross for the KPIs, `wholesale_value` `× 0.8` for the table column and margins | The mock predates the validated query; Sigma splits the two bases this way |
+| `wholesale = dnPrice × qty` | `market_value` gross for the KPIs, `wholesale_value` `× 0.8` for the table column and margins | The mock predates the validated query; the workbook splits the two bases this way |
 | `AS OF: Sep 2026` | `As Of` `Live Snapshot` + `Data Pulled` | No as-of dimension exists in the view |
 | Bebas Neue + Inter + DM Mono | **Inter only** | Bebas went in `53b8fcd`; DM Mono followed — as the micro-label face it read as a competing typeface beside the native widgets. `font-variant-numeric: tabular-nums` replaces its digit alignment |
 | ALL-CAPS labels, wide tracking | **Title Case**, tracking 0 | Requested directly. Every `text-transform: uppercase` is gone and the paired `letter-spacing` was zeroed with it — tracking existed to open up caps. Acronyms (SKUs, DN, CSV, UTC, NIL) and the Oracle brand codes stay upper |
