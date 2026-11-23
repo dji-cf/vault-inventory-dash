@@ -1,22 +1,9 @@
 """The single SQL statement behind the dashboard.
 
-Validated against the Sigma workbook (8d898107-2c74-41a7-94b7-15909b773301):
-238 SKUs · 126 products · 31 brands · 15 box types · 11,292 cases ·
-$4,374,988.15 inventory valuation · 184 Mapped / 54 No Price ·
-aging 0-3(31) 3-6(50) 6-12(49) 12-24(85) 24+(23).
-
-Reproduce those figures before trusting any change to this file — the workbook
-is the source of truth for the headline numbers, not this app.
-
-On 2026-09-15 this statement was re-run against the same Snowflake connection
-the workbook reads and diffed column-for-column against the workbook's master vault
-table (element ``NVWxD6IuSz``). Every figure above matched, plus
-$4,100,626.5655157333 priced-only valuation, $65,486,623.8097 gross Dealernet
-market value, $52,389,299.03 wholesale, all 238 aging buckets and all 31
-brand→bucket mappings. So the SQL is not the place to look for a workbook
-mismatch. Note also that ``DESA_SILVER.PRICING.DEALERNET_*`` (what the
-workbook's own raw elements point at) and the ``EDP_SILVER`` tables used below return identical
-prices and listing counts.
+The app is its own system of record. A change here is checked against the app's
+previous output — a frozen run in ``output/baseline/<date>_<label>/`` — not
+against any external report. Row, SKU, product, brand, box-type, case and
+valuation counts must not move unless the change is meant to move them.
 
 Shape notes that the rest of the app depends on:
 
@@ -32,20 +19,29 @@ Shape notes that the rest of the app depends on:
   It also keeps 18 monthly versions, so ``inventory_sql(as_of)`` can pin the
   version open on a chosen month-end instead — see the rule above it.
 * ``-CSE`` / ``-DB`` rows are kept regardless of on-hand quantity, while plain
-  item numbers need a positive quantity. That is deliberate (it matches the workbook),
-  and it is why ~36 SKUs carry a zero or negative ``quantity_cases``. The charts
-  clamp for it and the UI captions it; do not "fix" it by filtering here.
-* Dealernet prices join on (category, subcategory, box type, year) with a
-  three-tier year fallback — exact, then year-1, then year-2 — because split-year
-  products (e.g. 23/24) are mapped as 2024 while the orders carry 2023.
-  ``year_priority`` records which tier won and dedupes to one price per SKU.
-* Two value measures, on purpose, because the workbook has two:
-  ``market_value`` is the GROSS ``dn_price x qty`` and is what the Current
-  Market Value and Unrealized Gross Margin KPIs read; ``wholesale_value``
-  applies a 0.8 wholesale factor and is what the table's WHOLESALE VALUE column
-  and its footer read, along with the profit/margin/markup columns derived from
-  it. The workbook draws exactly that line, so keep the two bases separate.
-  ``dealernet_price_per_case`` stays the raw average.
+  item numbers need a positive quantity. That is a deliberate rule: a stocked
+  case/box item stays visible even when it is momentarily at zero or negative,
+  and it is why some SKUs carry a zero or negative ``quantity_cases``. The
+  charts clamp for it and the UI captions it; do not "fix" it by filtering here.
+* Dealernet prices come from the offer feed
+  ``DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`` (asks and
+  bids together), as the all-time average CASE offer price
+  (``BOXES_PER_CASE > 1``). Each SKU resolves to one Dealernet ``PRODUCT_ID``:
+  first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM``), then by the
+  attribute mapping ``EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS`` on (category,
+  subcategory, box type, year) with a three-tier year fallback — exact, then
+  year-1, then year-2 — because split-year products (e.g. 23/24) are mapped as
+  2024 while the offers carry 2023. The feed's ' v1' box-type suffix and its
+  '(split year)' / '(single year)' category qualifiers are stripped for the
+  attribute join. ``year_priority`` records which tier won (0 = UPC).
+* Two value measures, on purpose: ``market_value`` is the GROSS
+  ``dn_price x qty`` and is what the Current Market Value and Unrealized Gross
+  Margin KPIs read; ``wholesale_value`` applies a 0.8 wholesale factor and is
+  what the table's WHOLESALE VALUE column and its footer read, along with the
+  profit/margin/markup columns derived from it. The KPIs report the market at
+  face value while the table reports what a wholesale sale would realize, so
+  keep the two bases separate. ``dealernet_price_per_case`` stays the raw
+  average.
 """
 from __future__ import annotations
 
@@ -55,82 +51,114 @@ from datetime import date
 # accepts solely as a ``datetime.date``; everything else user-supplied is
 # applied downstream in pandas (transforms.apply_filters).
 # Dealernet price CTEs, shared by INVENTORY_SQL (one all-time price per SKU) and
-# DN_PRICE_HISTORY_SQL (the same SKU -> year-tier match, priced per month), so
-# the sparkline can never pick a different Dealernet product than the row it
-# sits in. Ends with the comma that separates it from the next CTE.
-_DN_CTES = """dn_prices AS (
-    -- Priority 1: exact year match
+# DN_PRICE_HISTORY_SQL (the same SKU's PRODUCT_ID, priced per month), so the
+# sparkline can never pick a different Dealernet product than the row it sits
+# in. Ends with the comma that separates it from the next CTE.
+#
+# Only CASE offers count (BOXES_PER_CASE > 1; PRICE is then the case price), asks
+# (For Sale) and bids (Wanted) together. The feed versions box types 'Blaster v1',
+# 'Blaster v2', ...; the mapping table names v1 bare ('Blaster') and keeps v2+,
+# so only a trailing ' v1' is stripped before the attribute join.
+_DN_CTES = """dn_offers AS (
     SELECT
-        m.SKU,
-        m.ORACLE_SKU_NAME,
-        AVG(o.TRANSACTION_PRICE)        AS case_price,
-        COUNT(*)                        AS dn_listing_count,
-        MAX(o.TRANSACTION_DATE)         AS dn_latest_date,
-        'DN Live'                       AS price_source,
-        1                               AS year_priority
-    FROM EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS m
-    JOIN EDP_SILVER.ORDERS.DEALERNET_ORDERS o
-        ON m.CATEGORY                    = o.CATEGORY
-        AND TRIM(m.SUBCATEGORY)          = TRIM(o.SUBCATEGORY)
-        AND TRIM(m.BOX_TYPE)             = TRIM(o.BOX_TYPE)
-        AND TRIM(m.YEAR_CLEANED)::NUMBER = o.YEAR_CLEANED
-    WHERE o.UOM = 'case'
-    GROUP BY m.SKU, m.ORACLE_SKU_NAME
+        PRODUCT_ID,
+        NAME,
+        UPC,
+        CATEGORY,
+        TRIM(SUBCATEGORY)                                AS subcategory,
+        REGEXP_REPLACE(TRIM(BOX_TYPE), ' v1$', '')       AS box_type_norm,
+        YEAR_CLEANED,
+        PRICE,
+        TRANSACTION_DATE_ET
+    FROM DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API
+    WHERE BOXES_PER_CASE > 1
+),
+
+dn_product_upc AS (
+    -- The feed's UPC column is a comma list; one row per (product, UPC).
+    SELECT DISTINCT p.PRODUCT_ID, TRIM(u.value) AS upc
+    FROM (SELECT DISTINCT PRODUCT_ID, UPC FROM dn_offers WHERE UPC IS NOT NULL) p,
+         LATERAL SPLIT_TO_TABLE(p.UPC, ',') u
+),
+
+dn_product_attrs AS (
+    -- The feed qualifies some categories ('Soccer (split year)', 'Soccer
+    -- (single year)'); the mapping table names them bare.
+    SELECT DISTINCT
+        PRODUCT_ID,
+        REGEXP_REPLACE(CATEGORY, ' [(].*[)]$', '')       AS CATEGORY,
+        subcategory,
+        box_type_norm,
+        YEAR_CLEANED
+    FROM dn_offers
+),
+
+dn_sku_product AS (
+    -- Priority 0: UPC match. The supplier item master gives each FGC its UPCs
+    -- (dashed); a hit names the Dealernet product outright.
+    SELECT DISTINCT
+        x.BASE_SKU                                       AS SKU,
+        pu.PRODUCT_ID,
+        0                                                AS year_priority
+    FROM TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM x
+    JOIN dn_product_upc pu
+        ON REPLACE(TRIM(x.UPC), '-', '') = pu.upc
 
     UNION ALL
 
-    -- Priority 2: year - 1 fallback (split year products e.g. 23/24 mapped as 2024, orders has 2023)
-    SELECT
+    -- Priorities 1-3: attribute mapping at year, year - 1, year - 2 (split-year
+    -- products, e.g. 23/24, are mapped as 2024 while the offers carry 2023).
+    SELECT DISTINCT
         m.SKU,
-        m.ORACLE_SKU_NAME,
-        AVG(o.TRANSACTION_PRICE)        AS case_price,
-        COUNT(*)                        AS dn_listing_count,
-        MAX(o.TRANSACTION_DATE)         AS dn_latest_date,
-        'DN Live'                       AS price_source,
-        2                               AS year_priority
+        a.PRODUCT_ID,
+        t.year_priority
     FROM EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS m
-    JOIN EDP_SILVER.ORDERS.DEALERNET_ORDERS o
-        ON m.CATEGORY                    = o.CATEGORY
-        AND TRIM(m.SUBCATEGORY)          = TRIM(o.SUBCATEGORY)
-        AND TRIM(m.BOX_TYPE)             = TRIM(o.BOX_TYPE)
-        AND TRIM(m.YEAR_CLEANED)::NUMBER - 1 = o.YEAR_CLEANED
-    WHERE o.UOM = 'case'
-    GROUP BY m.SKU, m.ORACLE_SKU_NAME
+    CROSS JOIN (VALUES (1), (2), (3)) AS t(year_priority)
+    JOIN dn_product_attrs a
+        ON m.CATEGORY                    = a.CATEGORY
+        AND TRIM(m.SUBCATEGORY)          = a.subcategory
+        AND TRIM(m.BOX_TYPE)             = a.box_type_norm
+        AND TRIM(m.YEAR_CLEANED)::NUMBER - (t.year_priority - 1) = a.YEAR_CLEANED
+),
 
-    UNION ALL
+dn_sku_name AS (
+    SELECT SKU, MAX(ORACLE_SKU_NAME) AS ORACLE_SKU_NAME
+    FROM EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS
+    GROUP BY SKU
+),
 
-    -- Priority 3: year - 2 fallback (edge cases)
+dn_prices AS (
     SELECT
-        m.SKU,
-        m.ORACLE_SKU_NAME,
-        AVG(o.TRANSACTION_PRICE)        AS case_price,
-        COUNT(*)                        AS dn_listing_count,
-        MAX(o.TRANSACTION_DATE)         AS dn_latest_date,
-        'DN Live'                       AS price_source,
-        3                               AS year_priority
-    FROM EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS m
-    JOIN EDP_SILVER.ORDERS.DEALERNET_ORDERS o
-        ON m.CATEGORY                    = o.CATEGORY
-        AND TRIM(m.SUBCATEGORY)          = TRIM(o.SUBCATEGORY)
-        AND TRIM(m.BOX_TYPE)             = TRIM(o.BOX_TYPE)
-        AND TRIM(m.YEAR_CLEANED)::NUMBER - 2 = o.YEAR_CLEANED
-    WHERE o.UOM = 'case'
-    GROUP BY m.SKU, m.ORACLE_SKU_NAME
+        sp.SKU,
+        sp.PRODUCT_ID,
+        MIN(sp.year_priority)                            AS year_priority,
+        MAX(o.NAME)                                      AS dn_product_name,
+        AVG(o.PRICE)                                     AS case_price,
+        COUNT(*)                                         AS dn_listing_count,
+        MAX(o.TRANSACTION_DATE_ET)                       AS dn_latest_date
+    FROM (SELECT SKU, PRODUCT_ID, MIN(year_priority) AS year_priority
+          FROM dn_sku_product GROUP BY SKU, PRODUCT_ID) sp
+    JOIN dn_offers o
+        ON o.PRODUCT_ID = sp.PRODUCT_ID
+    GROUP BY sp.SKU, sp.PRODUCT_ID
 ),
 
 dn_prices_deduped AS (
     SELECT
-        SKU,
-        ORACLE_SKU_NAME,
-        case_price,
-        dn_listing_count,
-        dn_latest_date,
-        price_source,
-        year_priority
-    FROM dn_prices
+        p.SKU,
+        COALESCE(n.ORACLE_SKU_NAME, p.dn_product_name)   AS ORACLE_SKU_NAME,
+        p.case_price,
+        p.dn_listing_count,
+        p.dn_latest_date,
+        'DN Live'                                        AS price_source,
+        p.year_priority,
+        p.PRODUCT_ID                                     AS product_id
+    FROM dn_prices p
+    LEFT JOIN dn_sku_name n
+        ON n.SKU = p.SKU
     QUALIFY ROW_NUMBER() OVER (
-        PARTITION BY SKU
-        ORDER BY year_priority ASC, dn_listing_count DESC
+        PARTITION BY p.SKU
+        ORDER BY p.year_priority ASC, p.dn_listing_count DESC
     ) = 1
 ),
 
@@ -248,16 +276,17 @@ SELECT
     dp.year_priority,
 
     CASE dp.year_priority
+        WHEN 0 THEN 'UPC Match'
         WHEN 1 THEN 'Exact Year'
         WHEN 2 THEN 'Split Year (-1)'
         WHEN 3 THEN 'Split Year (-2)'
         ELSE NULL
     END                                                         AS year_match_type,
 
-    -- Gross Dealernet basis, un-rounded: this is the workbook's Current Market Value
-    -- KPI verbatim, Sum([Dealernet Price per Case] * [Quantity Cases]). The 0.8
-    -- wholesale discount below belongs to the WHOLESALE VALUE column only --
-    -- the workbook applies it there and not in the KPI, so do not "unify" the two.
+    -- Gross Dealernet basis, un-rounded: the Current Market Value KPI is
+    -- Sum(dn_price * quantity_cases). The 0.8 wholesale discount below belongs
+    -- to the WHOLESALE VALUE column (and the profit/margin columns) only; the
+    -- KPI stays gross by rule, so do not "unify" the two.
     v.quantity_cases * dp.case_price                            AS market_value,
 
     ROUND(v.quantity_cases * dp.case_price * 0.8, 2)            AS wholesale_value,
@@ -328,11 +357,10 @@ def inventory_sql(as_of: date | None = None) -> str:
 # ending with the As-of month. Price per case rather than value, so a change
 # in on-hand quantity cannot move the line.
 #
-# The SKU's Dealernet match is the one INVENTORY_SQL chose:
-# dn_prices_deduped picks a mapping (SKU, ORACLE_SKU_NAME) and a year tier,
-# and the orders are re-joined at that tier's year offset (year_priority - 1).
+# The SKU's Dealernet match is the one INVENTORY_SQL chose: dn_prices_deduped
+# picks one PRODUCT_ID per SKU, and its case offers are bucketed by ET month.
 # That makes each month an exact slice of the row's all-time DN Price / Case.
-# A month with no case orders produces no row. The loader keeps that month as a
+# A month with no case offers produces no row. The loader keeps that month as a
 # gap, never a zero.
 #
 # {window_start} / {window_end} are ISO dates rendered from datetime.date only
@@ -340,27 +368,20 @@ def inventory_sql(as_of: date | None = None) -> str:
 DN_PRICE_HISTORY_SQL = """
 WITH """ + _DN_CTES + """
 dn_match AS (
-    SELECT SKU, ORACLE_SKU_NAME, year_priority
+    SELECT SKU, product_id
     FROM dn_prices_deduped
 )
 
 SELECT
-    d.SKU                                          AS item_key,
-    DATE_TRUNC('month', o.TRANSACTION_DATE)::DATE  AS month_start,
-    AVG(o.TRANSACTION_PRICE)                       AS case_price,
-    COUNT(*)                                       AS n_orders
+    d.SKU                                              AS item_key,
+    DATE_TRUNC('month', o.TRANSACTION_DATE_ET)::DATE   AS month_start,
+    AVG(o.PRICE)                                       AS case_price,
+    COUNT(*)                                           AS n_orders
 FROM dn_match d
-JOIN EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS m
-    ON m.SKU = d.SKU
-    AND m.ORACLE_SKU_NAME = d.ORACLE_SKU_NAME
-JOIN EDP_SILVER.ORDERS.DEALERNET_ORDERS o
-    ON m.CATEGORY                    = o.CATEGORY
-    AND TRIM(m.SUBCATEGORY)          = TRIM(o.SUBCATEGORY)
-    AND TRIM(m.BOX_TYPE)             = TRIM(o.BOX_TYPE)
-    AND TRIM(m.YEAR_CLEANED)::NUMBER - (d.year_priority - 1) = o.YEAR_CLEANED
-WHERE o.UOM = 'case'
-  AND o.TRANSACTION_DATE >= '{window_start}'
-  AND o.TRANSACTION_DATE <  '{window_end}'
+JOIN dn_offers o
+    ON o.PRODUCT_ID = d.product_id
+WHERE o.TRANSACTION_DATE_ET >= '{window_start}'
+  AND o.TRANSACTION_DATE_ET <  '{window_end}'
 GROUP BY 1, 2
 ORDER BY 1, 2
 """

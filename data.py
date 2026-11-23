@@ -192,7 +192,7 @@ def load_inventory(as_of: date | None = None) -> tuple[pd.DataFrame, datetime]:
     # ratio columns (margin_pct, markup_multiple) are deliberately NOT filled —
     # NULL there means "unpriced", which must render as an em dash, not 0%.
     # market_value and wholesale_value are likewise left NULL for unpriced rows:
-    # pandas .sum() skips NaN, which is exactly the workbook's NULL-skipping Sum, so
+    # pandas .sum() skips NaN, which is exactly the NULL-skipping Sum we want, so
     # filling them with 0.0 would change nothing but lose the "unpriced" signal.
     for c in ("quantity_cases", "inventory_value"):
         if c in df.columns:

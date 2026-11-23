@@ -893,7 +893,7 @@ def section_label_html(text: str) -> str:
 
 
 def stat_cards_html(c: dict) -> str:
-    """The six KPI cards, in the workbook's order.
+    """The six KPI cards, in card order.
 
     The margin card's markup chip is the like-for-like multiple over priced SKUs;
     the margin figure itself nets priced market value against ALL valuation, so
@@ -1254,7 +1254,7 @@ def _price_sparkline(trend) -> str:
            f"{months[i1]:%b %y} {_money0(last)}")
     if first > 0:
         tip += f" ({(last - first) / first * 100:+.0f}%)"
-    tip += f" · {len(pts)} of {n} months with sales"
+    tip += f" · {len(pts)} of {n} months with offers"
     tip = escape(tip)
     lx, ly = xy(i1, last)
     return (f'<svg class="spark {trend_cls}" width="{w}" height="{h}" '
@@ -1297,7 +1297,7 @@ def _sum_total(key: str, fmt_fn):
 # A group is (label, header_css, [columns]); a column is
 # (key, header, td_css, sort_type, cell_fn, total_fn). One definition drives the
 # two-row header, the body rows and the footer totals, so nothing can drift out
-# of alignment. Column ORDER is the workbook's, verbatim.
+# of alignment. Column ORDER is fixed here, verbatim.
 # ══════════════════════════════════════════════════════════════════════════════
 def _col(key, header, td, sort_type, cell, total=None, *, tip=None, sortable=True):
     """``tip`` becomes the header's hover text. ``sortable=False`` keeps a column
@@ -1319,14 +1319,14 @@ TIP_AGING = (
     "no street date recorded."
 )
 TIP_DN_PRICE = (
-    "Average Dealernet case transaction price over all time, matched to the SKU "
-    "through the Dealernet SKU mapping on category, subcategory, box type and year "
-    "(exact year, else year-1, else year-2)."
+    "Average Dealernet case offer price (asks and bids) over all time, for the Dealernet "
+    "product matched to the SKU by UPC, else by the Dealernet SKU mapping on category, "
+    "subcategory, box type and year (exact year, else year-1, else year-2)."
 )
 TIP_PRICE_TREND = (
-    "Monthly average Dealernet case price over the trailing 12 months, ending at the "
+    "Monthly average Dealernet case offer price over the trailing 12 months, ending at the "
     "As Of month. Green = up and red = down, comparing the first and last months with "
-    "sales. Dotted segments = months with no Dealernet case sales. Per-case price, so changes in "
+    "offers. Dotted segments = months with no Dealernet case offers. Per-case price, so changes in "
     "on-hand quantity do not affect it."
 )
 TIP_INV_VALUE = (

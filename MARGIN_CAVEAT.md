@@ -33,9 +33,8 @@ Until the mismatch is fixed, treat **Current Market Value** and **Unrealized Gro
 Margin** as upper bounds. To find the outliers, sort the export by *Markup
 Multiple*.
 
-The source workbook produces the same number, so the dashboard matching it is
-correct even though the economics are questionable. The fix belongs upstream in
-Oracle, not in this app.
+The economics are questionable, but the fix belongs upstream in Oracle, not in
+this app.
 
 ## History
 

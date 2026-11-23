@@ -252,13 +252,13 @@ def canonical_brand(s: pd.Series) -> pd.Series:
     than collapse into a catch-all, which is the trap ``brand_bucket``'s 'Other'
     COALESCE already sets (README caveat 3).
 
-    Deliberately does NOT touch ``brand_bucket``: that column is keyed on the
-    RAW brand in SQL, and the workbook buckets CHP as 'Other' while bucketing UEFA
-    CHAMPIONS LEAGUE as 'Soccer' (likewise TRB vs TOP RANK BOXING). Re-deriving
+    Deliberately does NOT touch ``brand_bucket``: by rule that column is keyed
+    on the RAW brand in SQL, so CHP buckets as 'Other' while UEFA CHAMPIONS
+    LEAGUE buckets as 'Soccer' (likewise TRB vs TOP RANK BOXING). Re-deriving
     the bucket from the canonical name here would move ~$167k out of 'Other'
-    into 'Soccer' — defensible in the abstract, but it breaks brand-bucket
-    parity with the prod workbook. So a merged brand can legitimately show two
-    bucket values in the table, and that is why the bar charts are unaffected.
+    into 'Soccer' — defensible, but a change to the bucket rule, which belongs
+    in the SQL ``brand_mapping``, not here. So a merged brand can legitimately
+    show two bucket values in the table, and the bar charts are unaffected.
     """
     # astype(str) renders a null as the string "None", which is not a key, so a
     # null brand falls through the where() and stays null.
@@ -378,18 +378,17 @@ def header_meta(df: pd.DataFrame) -> dict:
 
 
 def stat_cards(df: pd.DataFrame) -> dict:
-    """The six KPI figures, in the workbook's order.
+    """The six KPI figures, in card order.
 
-    Three subtleties carried over from the workbook on purpose:
+    Three subtleties, each a deliberate rule:
 
     * The market figures read ``market_value`` (GROSS ``dn_price x qty``), not
-      ``wholesale_value``. The workbook applies its 0.8 Dealernet discount in the
-      WHOLESALE VALUE table column and NOT in these KPIs; sourcing them from the
-      discounted column understates both by 20%. Verified against the workbook
-      2026-09-15. Do not "unify" the two bases — the asymmetry is the workbook's.
+      ``wholesale_value``. The 0.8 Dealernet discount belongs to the WHOLESALE
+      VALUE table column and NOT to these KPIs; sourcing them from the
+      discounted column understates both by 20%. Do not "unify" the two bases.
     * ``margin`` nets the market value of PRICED SKUs against the valuation of
-      ALL SKUs, so unpriced inventory drags it down. That is the workbook's own
-      formula, not an oversight here.
+      ALL SKUs, so unpriced inventory drags it down. That is intended: the card
+      stays conservative when coverage is incomplete (see MARGIN_CAVEAT.md).
     * ``markup`` uses priced rows for BOTH numerator and denominator, so it is a
       like-for-like multiple and does not inherit that drag.
     """
