@@ -86,6 +86,14 @@ ss.setdefault("_sort_dir_last", ss["sort_dir"])
 ss.setdefault("selected_item", "—")
 ss.setdefault("rows", 25)
 
+# A header click cannot write sort_col / sort_dir where it is read: both widgets
+# already exist by then. The click is stashed in _pending_sort and applied HERE,
+# before any widget is built (same pattern as _pending_pick below).
+_ps = ss.pop("_pending_sort", None)
+if _ps is not None:
+    ss["sort_col"], ss["sort_dir"] = _ps
+    ss["_sort_dir_last"] = ss["sort_dir"]
+
 # A chart click cannot write its filter where it is read: by then that filter's
 # selectbox has been built, and writing a widget's key after it exists raises
 # StreamlitWidgetAlreadyInstantiatedError. So _chart() stashes the pick in this
@@ -368,12 +376,11 @@ if trend_error is not None:
 if (sort_click and sort_click in style.COLUMN_BY_KEY
         and style.COLUMN_BY_KEY[sort_click]["sortable"]):
     if sort_click == sort_col:
-        ss["sort_dir"] = _DESC if sort_asc else _ASC
+        new_dir = _DESC if sort_asc else _ASC
     else:
-        ss["sort_col"] = sort_click
-        ss["sort_dir"] = _ASC if style.COLUMN_BY_KEY[sort_click]["sort"] == "text" else _DESC
-    ss["_sort_dir_last"] = ss["sort_dir"]
-    st.rerun()
+        new_dir = _ASC if style.COLUMN_BY_KEY[sort_click]["sort"] == "text" else _DESC
+    # Applied at the top of the next run; the rerun fires at the end of the script.
+    ss["_pending_sort"] = (sort_click, new_dir)
 
 # A row click opens the drill-down; re-clicking the open row closes it.
 item_options = ["—"] + view["item_number"].astype(str).tolist()
@@ -399,5 +406,5 @@ if ss["selected_item"] != "—":
 # clicked. st.rerun() counts as a finished run, so Streamlit then drops the state
 # of every widget the run did not reach: a rerun from the charts would reset the
 # sort controls and rows-per-view and close the drill-down below them.
-if "_pending_pick" in ss:
+if "_pending_pick" in ss or "_pending_sort" in ss:
     st.rerun()
