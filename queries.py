@@ -27,13 +27,19 @@ Shape notes that the rest of the app depends on:
   ``DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`` (asks and
   bids together), as the all-time average CASE offer price
   (``BOXES_PER_CASE > 1``). Each SKU resolves to one Dealernet ``PRODUCT_ID``:
-  first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM``), then by the
+  first by UPC, using the GTINs in Oracle's item master
+  (``ORACLE_DATA_PROD.FCT_EGP.EGP_ITEM_RELATIONSHIPS_VL``), then by the
   attribute mapping ``EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS`` on (category,
   subcategory, box type, year) with a three-tier year fallback — exact, then
   year-1, then year-2 — because split-year products (e.g. 23/24) are mapped as
   2024 while the offers carry 2023. The feed's ' v1' box-type suffix and its
   '(split year)' / '(single year)' category qualifiers are stripped for the
   attribute join. ``year_priority`` records which tier won (0 = UPC).
+  The UPC source is Oracle, not ``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM``:
+  the deployed app runs as its owner role alone, which cannot read
+  ``TOPPS_DATA_PROD``. Oracle keeps one GTIN per item, so a SKU whose Dealernet
+  UPC is a different packaging level falls through to the attribute tiers, and
+  ``FCT_EGP`` stopped loading on 2026-07-16, so newer items have no GTIN yet.
 * Two value measures, on purpose: ``market_value`` is the GROSS
   ``dn_price x qty`` and is what the Current Market Value and Unrealized Gross
   Margin KPIs read; ``wholesale_value`` applies a 0.8 wholesale factor and is
@@ -81,6 +87,21 @@ dn_product_upc AS (
          LATERAL SPLIT_TO_TABLE(p.UPC, ',') u
 ),
 
+oracle_item_gtin AS (
+    -- GTIN-14 (UPC-12 with a '00' prefix) or EAN codes per Oracle item, keyed
+    -- by base SKU (-CSE / -DB stripped, i.e. item_key). Leading zeros are
+    -- stripped here and on the feed side so the code lengths line up. The view
+    -- carries duplicate reloads, hence DISTINCT.
+    SELECT DISTINCT
+        REPLACE(REPLACE(i.ITEMBASEPEOITEMNUMBER, '-CSE', ''), '-DB', '') AS BASE_SKU,
+        LTRIM(TRIM(r.ITEMRELATIONSHIPBASEPEOCROSSREFERENCE), '0')       AS gtin
+    FROM ORACLE_DATA_PROD.FCT_EGP.EGP_ITEM_RELATIONSHIPS_VL r
+    JOIN (SELECT DISTINCT ITEMBASEPEOINVENTORYITEMID, ITEMBASEPEOITEMNUMBER
+          FROM ORACLE_DATA_PROD.FCT_EGP.EGP_SYSTEM_ITEMS_VL) i
+        ON i.ITEMBASEPEOINVENTORYITEMID = r.ITEMRELATIONSHIPBASEPEOINVENTORYITEMID
+    WHERE r.ITEMRELATIONSHIPBASEPEOITEMRELATIONSHIPTYPE IN ('GTIN_XREF', 'ITEM_XREF')
+),
+
 dn_product_attrs AS (
     -- The feed qualifies some categories ('Soccer (split year)', 'Soccer
     -- (single year)'); the mapping table names them bare.
@@ -94,15 +115,15 @@ dn_product_attrs AS (
 ),
 
 dn_sku_product AS (
-    -- Priority 0: UPC match. The supplier item master gives each FGC its UPCs
-    -- (dashed); a hit names the Dealernet product outright.
+    -- Priority 0: UPC match. A hit on the item's Oracle GTIN names the
+    -- Dealernet product outright.
     SELECT DISTINCT
         x.BASE_SKU                                       AS SKU,
         pu.PRODUCT_ID,
         0                                                AS year_priority
-    FROM TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM x
+    FROM oracle_item_gtin x
     JOIN dn_product_upc pu
-        ON REPLACE(TRIM(x.UPC), '-', '') = pu.upc
+        ON x.gtin = LTRIM(pu.upc, '0')
 
     UNION ALL
 

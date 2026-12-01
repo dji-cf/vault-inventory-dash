@@ -1,0 +1,64 @@
+{
+  "label": "2026-11-24_oracle_gtin",
+  "run_date": "2026-11-23",
+  "live": {
+    "rows": 282,
+    "skus": 282,
+    "item_keys": 280,
+    "products": 150,
+    "brands_raw": 31,
+    "brands_canonical": 20,
+    "box_types": 17,
+    "cases": 13914.2,
+    "inventory_valuation": 5346491.2739,
+    "priced_only_valuation": 4897672.818,
+    "market_value": 76420494.9328,
+    "wholesale_value": 61136396.0,
+    "mapped": 257,
+    "no_price": 25,
+    "year_match_type": {
+      "UPC Match": 208,
+      "Exact Year": 49,
+      "None": 25
+    }
+  },
+  "as_of_2026-10-31": {
+    "rows": 257,
+    "skus": 257,
+    "item_keys": 255,
+    "products": 136,
+    "brands_raw": 31,
+    "brands_canonical": 20,
+    "box_types": 16,
+    "cases": 11967.2,
+    "inventory_valuation": 4736264.3033,
+    "priced_only_valuation": 4552369.1919,
+    "market_value": 72539593.626,
+    "wholesale_value": 58031674.96,
+    "mapped": 239,
+    "no_price": 18,
+    "year_match_type": {
+      "UPC Match": 194,
+      "Exact Year": 45,
+      "None": 18
+    }
+  },
+  "price_history": {
+    "rows": 3381,
+    "item_keys": 786,
+    "months": [
+      "2025-12-01",
+      "2026-01-01",
+      "2026-02-01",
+      "2026-03-01",
+      "2026-04-01",
+      "2026-05-01",
+      "2026-06-01",
+      "2026-07-01",
+      "2026-08-01",
+      "2026-09-01",
+      "2026-10-01",
+      "2026-11-01"
+    ]
+  }
+}

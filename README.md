@@ -48,9 +48,12 @@ hover.
 average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
 (*Wanted*) together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
 
-1. **By UPC** (`year_priority` 0, *UPC Match*): the SKU's UPCs from
-   `TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM` (dashes stripped) against
-   the feed's comma-separated `UPC` list.
+1. **By UPC** (`year_priority` 0, *UPC Match*): the item's GTINs from Oracle's
+   item master, `ORACLE_DATA_PROD.FCT_EGP.EGP_ITEM_RELATIONSHIPS_VL` (types
+   `GTIN_XREF` / `ITEM_XREF`, joined to item numbers through
+   `EGP_SYSTEM_ITEMS_VL`, `-CSE` / `-DB` stripped), against the feed's
+   comma-separated `UPC` list. A GTIN-14 is the UPC-12 with a `00` prefix, so
+   leading zeros are stripped on both sides.
 2. **Else by attributes**: `EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS` on
    (category, subcategory, box type, year) with a three-tier year fallback —
    exact, then year−1, then year−2 — because a split-year product (e.g. a 23/24
@@ -61,6 +64,13 @@ average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
 The lowest tier wins, then the product with the most listings.
 `year_match_type` surfaces the tier in the export. The Price Trend sparkline
 buckets the same product's case offers by ET month.
+
+**Why Oracle and not the supplier staging table.** The UPC match first read
+`TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM`. The deployed app runs as
+`POWER_ANALYST_ORACLE_PROD` alone, which cannot read `TOPPS_DATA_PROD`, and the
+app failed on deploy (it passed locally only through a secondary role). Oracle's
+GTINs need no new grant, at a cost: 257 SKUs priced instead of 259 and $76.4M
+instead of $79.0M market value (2026-11-24). See caveat 7.
 
 **The 0.8 wholesale factor, and where it does *not* apply.** There are two value
 measures, by rule:
@@ -90,7 +100,7 @@ tint negative bars red so a negative bucket stays visible; the donut ring is
 scaled by the positive total while its centre shows the true net.
 
 **2. The margin headline implies a ~15× blended markup, and that is suspect.**
-$79.0M market value against $5.35M Oracle cost (2026-11-23). The skew concentrates in premium
+$76.4M market value against $5.35M Oracle cost (2026-11-24). The skew concentrates in premium
 box types — `Sapphire` and `Delight` — where the Oracle unit cost looks like a
 **per-box** figure measured against a **per-case** Dealernet price. Worst case
 observed: 2025/26 NBA Bowman Sapphire at $266/case Oracle cost vs a $27,241
@@ -149,19 +159,44 @@ KPIs report the market at face value; the table reports what a wholesale sale
 would realize. Sourcing the KPIs from the discounted column understates both by
 20% (it did, until 2026-09-15). Do not "unify" the two bases.
 
-**6. Unpriced SKUs.** 23 Live SKUs have no Dealernet price (2026-11-23). Six
+**6. Unpriced SKUs.** 25 Live SKUs have no Dealernet price (2026-11-24). Six
 are 2023-24 UEFA / Champions League items whose mapped subcategories (e.g.
 `Topps UEFA Club Competitions Chrome`) no longer exist in the offer feed and
 whose UPCs are not on Dealernet. One, `FGC005434` (Star Wars Galactic
 Antiquities), is a one-box-per-case product whose offers all carry
-`BOXES_PER_CASE = 1`, so the case rule excludes them.
+`BOXES_PER_CASE = 1`, so the case rule excludes them. Others are caveat 7.
+
+**7. Oracle's GTINs are incomplete, stale and occasionally wrong.** Measured
+2026-11-24 against the staging-table UPC match it replaced:
+
+* **The `FCT_EGP` load stopped on 2026-07-16.** Items set up since have no GTIN:
+  10 of 288 Live vault keys (`FGC006583 FGC007022 FGC007049 FGC007283 FGC007286
+  FGC007287 FGC007288 FGC007315 FGC007321 FGC008569`). `FGC007315` (2026 NFL
+  Chrome Value Box) alone was ~$1.7M of market value by UPC. This grows with
+  every new product until the pipeline is fixed upstream.
+* **One GTIN per item, sometimes a different packaging level.** Dealernet often
+  lists the neighbouring code (e.g. `FGC005551`: Oracle `…125289`, Dealernet
+  `…125272`). Most such SKUs still price through the attribute tiers at the same
+  price, but `FGC005711` and `FGC006054` go unpriced and `FGC005551` (NBA Chrome
+  Hobby) prices at ~$1.5k/case by attributes against ~$5.4k by UPC.
+* **Wrong product by GTIN.** `FGC006879-CSE` (2026 F1 Chrome Sapphire Hobby): its
+  `-DB` GTIN `887521162826` is on Dealernet's *F1 Chrome Mega v1* (product
+  13553, ~$3.0k/case) instead of the Sapphire Hobby (13753, ~$11.4k).
+  `FGC007026-CSE` (EPL Chrome Value Box) matches a *Blaster v1* product; it
+  holds 0 quantity, so it adds no value.
+
+Granting `POWER_ANALYST_ORACLE_PROD` read on `TOPPS_DATA_PROD` (and the
+`TOPPS_SPS_EXTERNAL_DATA_SHARE` share behind it) and adding the staging UPCs
+back alongside Oracle's would close most of this. The staging run is frozen in
+`output/baseline/2026-11-23_offer_api/`.
 
 ## Reference figures
 
-**App baseline, 2026-11-23** (`output/baseline/2026-11-23_offer_api/`, Live).
+**App baseline, 2026-11-24** (`output/baseline/2026-11-24_oracle_gtin/`, Live).
 The frozen run is the reference for the next change: re-run the queries, diff
-per `item_number`, and explain every movement. The pre-change run sits beside
-it in `2026-11-23_pre_offer_api/`.
+per `item_number`, and explain every movement. Earlier runs sit beside it:
+`2026-11-23_pre_offer_api/` (old Dealernet source) and `2026-11-23_offer_api/`
+(UPC match via the staging table).
 
 | Measure | Value |
 |---|---|
@@ -173,20 +208,20 @@ it in `2026-11-23_pre_offer_api/`.
 | Box types | 17 |
 | Cases | 13,914.2 |
 | Inventory valuation | $5,346,491.27 |
-| Inventory valuation (priced only) | $5,097,698.68 |
-| Market value (gross, KPI basis) | $79,038,366.65 |
-| Wholesale value (×0.8, table column + footer) | $63,230,693.38 |
-| Potential profit (footer) | $58,132,994.65 |
-| Unrealized gross margin | $73,691,875.37 |
-| Blended markup (priced) | 15.50× |
-| Mapping | 259 Mapped / 23 No Price |
-| Match tier | 233 UPC Match / 26 Exact Year / 0 Split Year |
+| Inventory valuation (priced only) | $4,897,672.82 |
+| Market value (gross, KPI basis) | $76,420,494.93 |
+| Wholesale value (×0.8, table column + footer) | $61,136,396.00 |
+| Potential profit (footer) | $56,238,723.13 |
+| Unrealized gross margin | $71,074,003.66 |
+| Blended markup (priced) | 15.60× |
+| Mapping | 257 Mapped / 25 No Price |
+| Match tier | 208 UPC Match / 49 Exact Year / 0 Split Year |
 | Aging SKUs 0-3 / 3-6 / 6-12 / 12-24 / 24+ | 50 / 30 / 81 / 90 / 31 |
 
 These are **query-level** figures (`inventory_sql()` output). The page then hides
 SKUs with zero quantity *and* zero cost (`tx.drop_empty_skus`), so on screen the
-same run reads 243 SKUs · 131 products · 18 brands · 15 box types · 223 Mapped /
-20 No Price. Cases, valuation, market value, margin and markup are unaffected
+same run reads 243 SKUs · 131 products · 18 brands · 15 box types · 220 Mapped /
+23 No Price. Cases, valuation, market value, margin and markup are unaffected
 (the hidden rows are all zero).
 
 Chart-level references, so a regression in one donut or bar is detectable rather
@@ -214,7 +249,7 @@ What should and should not move between runs:
   are computed by `DATEDIFF` against today). Market value, wholesale value,
   margin, markup and listing counts move as new Dealernet offers land, because
   `case_price` is an all-time average with no date window. Mapped / No Price can
-  move when a new product first gets offers or a UPC lands in the item master.
+  move when a new product first gets offers or a GTIN lands in Oracle's item master.
 - The brand merge of caveat 3b sits downstream of the SQL: it renames a display
   column and touches no measure. The one number it moves is the header's brand
   count, 31 → 20.

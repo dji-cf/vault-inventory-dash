@@ -25,9 +25,13 @@ entities:
     # Fully qualified because the FANATICS_COLLECTIBLES_PROD connection sets no
     # default database/schema. ORACLE_DATA_PROD.SANDBOX is where the
     # POWER_ANALYST_ORACLE_PROD role already owns Streamlit apps and can read
-    # every source: ORACLE_DATA_PROD.VAULT_INV, EDP_SILVER.PRODUCT (Dealernet
-    # SKU mapping), DESA_BRONZE.SECONDARY_MARKET_ORDERS (Dealernet offers) and
-    # TOPPS_DATA_PROD.STAGING (UPC crosswalk) — checked 2026-11-23. The
+    # every source: ORACLE_DATA_PROD.VAULT_INV and .FCT_EGP (item GTINs for the
+    # UPC match), EDP_SILVER.PRODUCT (Dealernet SKU mapping) and
+    # DESA_BRONZE.SECONDARY_MARKET_ORDERS (Dealernet offers).
+    # The deployed app runs as this role ALONE (no secondary roles), so check a
+    # new source with EXPLAIN_PRIVILEGES(..., for_role => this role), not by a
+    # local run: TOPPS_DATA_PROD passed locally via a secondary role and broke the
+    # deploy on 2026-11-23. The
     # connection's default role (SVC_CLAUDE_MCP_ROLE) lacks those grants — pass --role.
     identifier:
       name: VAULT_INVENTORY_DASH
