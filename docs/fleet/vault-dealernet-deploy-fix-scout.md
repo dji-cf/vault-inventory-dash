@@ -69,21 +69,35 @@ Caveats: `EGP_ITEM_RELATIONSHIPS_VL` last `_LOADED_AT` = **2026-07-16** (QID 01c
 >
 > to roles POWER_ANALYST_ORACLE_PROD (Streamlit app owner / deploy role) and SVC_ORACLE_CORTEX_CODE_ROLE (our read-only Cortex Code service role)? Read only, no write needed. If there is a supported view of this table in ORACLE_DATA_PROD / EDP_SILVER we would rather use that. Thanks - Maya
 
-## (d) The 2 missing SKU mappings (~$3M): **I DON'T KNOW** (candidates below)
+## (d) The "2 missing SKU mappings (~$3M)": answered by David - 4 SKUs, $1,708,711 (updated 2026-12-01; old candidates kept below)
 
-Query (current rows, same filter as queries.py:163-189, Live), SKUs with no trunk price, sorted by UPC-path DealerNet basis then cost (QID 01c8c3c8-0a1b-6a68-69de-0701b5b9160b). Not one pair reaches $3M at cost (largest unmapped cost is $171,713), so the $3M must be a DealerNet basis (qty x case price). Top by size:
+Query (current rows, same filter as queries.py:163-189, Live), SKUs with no trunk price, sorted by UPC-path DealerNet basis then cost (QID 01c8c3c8-0a1b-6a68-69de-0701b5b9160b). Not one pair reaches $3M at cost (largest unmapped cost is $171,713), so the $3M must be a DealerNet basis (qty x case price) (updated 2026-12-01: replaced by David's answer below, 4 SKUs / $1,708,711 wholesale). Top by size:
 
 | SKU | Name (Oracle) | Box | Cases | Cost $ | DN basis $ | In DEALERNET_SKU_MAPPINGS? | Closest DealerNet product | Why the join fails |
 |---|---|---|---|---|---|---|---|---|
 | **FGC007315** | 2026 NFL - Chrome | Value Box | 800 | 171,713 | ~1,660,000 (800 x $2,075, LIKELY) | No | Football / Topps Chrome / Blaster v1 / 2026 ("2026 Topps Chrome Football Blaster v1 SEALED BOX ONLY", PRODUCT_ID 13763, median For Sale case $2,075, 9 rows) | No mapping row; no GTIN in Oracle xref (loaded before SKU existed) |
 | **FGC006473** | 2025/2026 NBA - Chrome | Value Box | 168 | 24,709 | ~349,440 (168 x $2,080, LIKELY) | No | Basketball / Topps NBA Chrome / Blaster v1 / 25/6 (PRODUCT_ID 12230, $2,080, 105 rows) | No mapping row; its GTINs (05053307078925, 15053307081878) are not in DN UPCS |
-| FGC005116 | NCAA - Basketball / Football - Inception | Hobby | 200 | 19,600 | PENDING - David Ji: DN price | No | not found by name | No mapping row; GTIN 00887521116881 not in DN UPCS |
-| FGC007173 | 2026 WWE - Royalty | Hobby | 50 | 30,972 | PENDING - David Ji: DN price | No | not checked | No mapping row; no GTIN |
+| FGC005116 | NCAA - Basketball / Football - Inception | Hobby | 200 | 19,600 | none - no valid DN case price (David 2026-12-01: No listing, R2/R3/R6) (updated 2026-12-01) | No | not found by name | No mapping row; GTIN 00887521116881 not in DN UPCS |
+| FGC007173 | 2026 WWE - Royalty | Hobby | 50 | 30,972 | none - only the 2025 product is listed (David 2026-12-01: R1/R3/R6) (updated 2026-12-01) | No | not checked | No mapping row; no GTIN |
 | FGC007191 | 2025 Marvel - Studios Chrome | Sapphire | 29 | 22,530 | 226,055 | No | Entertainment / Topps Marvel Comic Chrome Sapphire / Hobby / 2025 | No mapping row (UPC path finds it) |
 | F24MCVM01 | Topps Victor Wembanyama 2023-24 Online Excl. | - | 14 | 7,873 | 133,000 | No | Basketball / Topps Mercury: Victor Wembanyama / Hobby / 23/4 | Not an FGC SKU (mapping view keeps only `FGC%`) |
 
 Queries: GTIN / DN name check 01c8c3c8-0a1b-684c-69de-0701b5b8c97b; case prices 01c8c3c8-0a1b-5a00-69de-0701b5b92797.
-Best LIKELY guess: FGC007315 + FGC006473 = ~$2.0M on the For Sale median; this is short of $3M, so the Notion "2 SKUs ~ $3M" may use another price (Wanted bids, a different window) or another pair. **I DON'T KNOW** which 2 David meant: PENDING - David Ji: the 2 SKU numbers.
+Best LIKELY guess: FGC007315 + FGC006473 = ~$2.0M on the For Sale median; this is short of $3M, so the Notion "2 SKUs ~ $3M" may use another price (Wanted bids, a different window) or another pair. (Guess replaced by David's answer 2026-12-01.)
+
+**Answer (updated 2026-12-01):** David Ji (Slack DM D0B5BEW4ET0, 2026-12-01 10:44 ET, section 5 "THE $1.71M WHOLESALE VALUE GAP") says the gap is **4 SKUs, $1,708,711 wholesale value**, not 2 SKUs and not $3M. The old build (TOPPS_DATA_PROD) found a UPC match for these 4; the Oracle GTIN build misses all 4:
+
+| SKU | Wholesale value $ | Reason (David) |
+|---|---|---|
+| FGC007315 | 1,376,640 | R1 - Oracle has no GTIN (FCT_EGP stopped loading 2026-07-16) |
+| FGC006054 | 170,300 | R2 - Oracle GTIN differs from the DealerNet UPC |
+| FGC005711 | 152,747 | R2 - Oracle GTIN differs from the DealerNet UPC |
+| FGC007321 | 9,024 | R1 - Oracle has no GTIN |
+| **Total** | **1,708,711** | |
+
+The earlier LIKELY pair was half right: FGC007315 yes; FGC006473 no (David lists it as priceable, DN product 12230, not in the UPC gap).
+Two sources for FGC007315, both shown (updated 2026-12-01): my estimate is gross, 800 x $2,075 = ~$1,660,000 (For Sale median, QID 01c8c3c8-0a1b-5a00-69de-0701b5b92797). David's figure is wholesale, $1,376,640. Wholesale = 0.8 x gross (queries.py:239), so David's figure means $1,720,800 gross = $2,151 / case. The two rules give different case prices. David's price rule is not seen, so I do not pick one.
+R2 SKUs (FGC006054, FGC005711) have a GTIN at another package level (per David); R1 SKUs (FGC007315, FGC007321) have no GTIN after 2026-07-16. So only the TOPPS_DATA_PROD SPS path finds them.
 
 ## (e) Name drift: fixed / remaining
 
@@ -124,7 +138,7 @@ p AS (SELECT PRODUCT_ID, CATEGORY c0, TRIM(SUBCATEGORY) sc0, TRIM(BOX_TYPE) bt0,
 2. Deploy fails because the app role cannot read TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM; no copy exists in ORACLE_DATA_PROD / EDP_SILVER / DESA_SILVER. Grant request is drafted for Shane.
 3. Possible no-grant fix: Oracle's own GTIN cross-ref (ORACLE_DATA_PROD.FCT_EGP) links 217 of 291 Vault SKUs to DealerNet products by UPC - but it was last loaded in July, so new SKUs are missing.
 4. Name drift: stripping " v1/v2" and " (split year)" restores 25 of the 35 lost SKUs; the 10 left are all Soccer/UEFA with renamed subcategories (needs a small crosswalk).
-5. The 2 "missing ~$3M" SKUs are not pinned yet; top candidate is FGC007315 (2026 NFL Chrome Value Box, 800 cases, ~$1.7M) - David, can you confirm the two SKU numbers?
+5. (updated 2026-12-01) Per David, the UPC gap is 4 SKUs, $1,708,711 wholesale (FGC007315, FGC006054, FGC005711, FGC007321), not 2 SKUs / $3M; the old TOPPS_DATA_PROD build matched all 4 by UPC.
 
 ---
 
@@ -132,16 +146,16 @@ p AS (SELECT PRODUCT_ID, CATEGORY c0, TRIM(SUBCATEGORY) sc0, TRIM(BOX_TYPE) bt0,
 
 - Files changed: `docs/fleet/vault-dealernet-deploy-fix-scout.md` (new). No other file.
 - Did: checked branches (no David branch); tried Streamlit SHOW/DESCRIBE (no access); described all trunk/API tables; confirmed no read on TOPPS_DATA_PROD.STAGING; searched account for SUPPLIER_ITEM / SPS / SUPPLIER / DEALERNET / UPC / GTIN objects; found and proved an Oracle GTIN -> DealerNet UPC path; drafted the grant text; listed unmapped SKUs by value; tested a name-drift rule on the 35 SKUs (25 fixed, 10 left).
-- Could not: read David's code or app stage (no branch; no Streamlit privilege); see STG_SPS__SUPPLIER_ITEM columns; check deploy-role grants; get the exact error text; pin the 2 ~$3M SKUs.
+- Could not: read David's code or app stage (no branch; no Streamlit privilege); see STG_SPS__SUPPLIER_ITEM columns; check deploy-role grants; get the exact error text. (updated 2026-12-01: the ~$3M SKUs and the P2 prices are now filled from David's Slack DM 2026-12-01 10:44 ET.)
 
 PLACEHOLDERS
 
 | P# | file:line | what is missing | text shown | who can answer |
 |---|---|---|---|---|
 | P1 | docs/fleet/vault-dealernet-deploy-fix-scout.md:61 | columns David reads from STG_SPS__SUPPLIER_ITEM | PENDING - David Ji: which columns ... | David Ji |
-| P2 | docs/fleet/vault-dealernet-deploy-fix-scout.md:80-81 (FGC005116 / FGC007173) | DealerNet case price | PENDING - David Ji: DN price | David Ji |
-| P3 | docs/fleet/vault-dealernet-deploy-fix-scout.md:86 | the 2 SKU numbers (~$3M) | PENDING - David Ji: the 2 SKU numbers | David Ji |
-| P4 | docs/fleet/vault-dealernet-deploy-fix-scout.md:90 | fixed count of the 35 in his build | PENDING - David Ji (or Claude from the app screen) | David Ji / Claude |
-| P5 | docs/fleet/vault-dealernet-deploy-fix-scout.md:108 | UEFA subcategory crosswalk | PENDING - David Ji / Marisa Kaplan: confirm crosswalk | David Ji / Marisa Kaplan |
+| P2 | docs/fleet/vault-dealernet-deploy-fix-scout.md:80-81 (FGC005116 / FGC007173) | DealerNet case price | FILLED (updated 2026-12-01; source: David Ji Slack DM 2026-12-01 10:44 ET) | David Ji |
+| P3 | docs/fleet/vault-dealernet-deploy-fix-scout.md:86-100 | the 2 SKU numbers (~$3M) | FILLED: 4 SKUs, $1,708,711 (updated 2026-12-01; source: David Ji Slack DM 2026-12-01 10:44 ET) | David Ji |
+| P4 | docs/fleet/vault-dealernet-deploy-fix-scout.md:104 | fixed count of the 35 in his build | PENDING - David Ji (or Claude from the app screen) | David Ji / Claude |
+| P5 | docs/fleet/vault-dealernet-deploy-fix-scout.md:122 | UEFA subcategory crosswalk | PENDING - David Ji / Marisa Kaplan: confirm crosswalk | David Ji / Marisa Kaplan |
 
 STATUS: SUCCESS
