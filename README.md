@@ -1,9 +1,10 @@
 # Vault Inventory / Dealernet — inventory dashboard
 
 A Streamlit port of `vault_inventory_dashboard.html`, driven by a single
-workbook-validated query that joins the Oracle vault inventory snapshot to
-Dealernet case prices. Deploys to Streamlit-in-Snowflake on the container
-runtime.
+query that joins the Oracle vault inventory snapshot to Dealernet case prices.
+Deploys to Streamlit-in-Snowflake on the container runtime. The app is its own
+system of record: changes are validated against its own frozen output (see
+*Reference figures*), not against any external report.
 
 The HTML file is kept in the repo as the **design reference** — it is the
 authority on layout, colour, column order, and formatting. If the app and the
@@ -31,8 +32,9 @@ bucket with the pick highlighted while the rest of the page narrows.
 
 `queries.py` holds the whole thing — one statement, no bind parameters.
 
-**Grain.** One row per `item_key`: `ITEM_NUMBER` with its `-CSE` / `-DB` suffix
-stripped, so a product's case and display box collapse into a single SKU.
+**Grain.** One row per `ITEM_NUMBER`, so a product's `-CSE` (case) and `-DB`
+(display box) are separate SKUs. `item_key` is `ITEM_NUMBER` with that suffix
+stripped; both rows share one Dealernet price and sparkline through it.
 
 **Snapshot, not a time series.** `ORACLE_DATA_PROD.VAULT_INV.VAULT_INVENTORY_V`
 is an SCD2 view and the query pins `END_DATE = '4712-12-31'` (the currently-open
@@ -41,14 +43,27 @@ header cannot honestly say "AS OF September". It says `LIVE SNAPSHOT` and pairs
 that with a `DATA PULLED` stamp — relative age, with the absolute timestamp on
 hover.
 
-**Dealernet prices** join on (category, subcategory, box type, year) with a
-three-tier year fallback: exact, then year−1, then year−2. Split-year products
-(e.g. a 23/24 release mapped as 2024) carry 2023 in the orders table, which is
-what the fallback recovers. `year_priority` records which tier won and dedupes to
-one price per SKU; `year_match_type` surfaces it.
+**Dealernet prices** come from the offer feed
+`DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`: the all-time
+average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
+(*Wanted*) together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
+
+1. **By UPC** (`year_priority` 0, *UPC Match*): the SKU's UPCs from
+   `TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM` (dashes stripped) against
+   the feed's comma-separated `UPC` list.
+2. **Else by attributes**: `EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS` on
+   (category, subcategory, box type, year) with a three-tier year fallback —
+   exact, then year−1, then year−2 — because a split-year product (e.g. a 23/24
+   release mapped as 2024) carries 2023 in the feed. The feed's `' v1'` box-type
+   suffix and its `(split year)` / `(single year)` Soccer category qualifiers are
+   stripped for this join; `v2`+ stay, since the mapping names them.
+
+The lowest tier wins, then the product with the most listings.
+`year_match_type` surfaces the tier in the export. The Price Trend sparkline
+buckets the same product's case offers by ET month.
 
 **The 0.8 wholesale factor, and where it does *not* apply.** There are two value
-measures because the workbook has two:
+measures, by rule:
 
 - `market_value = quantity × dn_case_price` — **gross**, un-rounded. Feeds the
   *Current Market Value* and *Unrealized Gross Margin* KPI cards.
@@ -66,15 +81,16 @@ These are documented rather than smoothed over, and all were confirmed against
 the source data. Caveat 1 is also shown in the UI; caveat 2 is documented in
 `MARGIN_CAVEAT.md` only.
 
-**1. ~36 SKUs carry no positive on-hand quantity.** The query deliberately keeps
-every `-CSE` / `-DB` row regardless of quantity, while plain item numbers need a
-positive quantity — that is what reconciles the SKU count to the workbook's 238. Zero
+**1. Some SKUs carry no positive on-hand quantity (39 on 2026-11-23).** The
+query deliberately keeps every `-CSE` / `-DB` row regardless of quantity, while
+plain item numbers need a positive quantity, so a stocked case/box item stays
+visible while it is momentarily at zero or negative. Zero
 and negative rows are therefore expected. Charts scale by *absolute* value and
 tint negative bars red so a negative bucket stays visible; the donut ring is
 scaled by the positive total while its centre shows the true net.
 
-**2. The margin headline implies a ~16× blended markup, and that is suspect.**
-$65.5M market value against $4.37M Oracle cost. The skew concentrates in premium
+**2. The margin headline implies a ~15× blended markup, and that is suspect.**
+$79.0M market value against $5.35M Oracle cost (2026-11-23). The skew concentrates in premium
 box types — `Sapphire` and `Delight` — where the Oracle unit cost looks like a
 **per-box** figure measured against a **per-case** Dealernet price. Worst case
 observed: 2025/26 NBA Bowman Sapphire at $266/case Oracle cost vs a $27,241
@@ -82,8 +98,7 @@ Dealernet case price, 82×. Until that unit mismatch is resolved upstream, treat
 *Current Market Value* and *Unrealized Gross Margin* as upper bounds. The app no
 longer shows a caption for this; the full note is in `MARGIN_CAVEAT.md`.
 
-Note this is the workbook's number too, so matching it is correct even though the
-economics are questionable — the fix belongs upstream in Oracle, not here.
+The economics are questionable, but the fix belongs upstream in Oracle, not here.
 
 **3. `brand_bucket` folds every unmapped brand into `'Other'`.** The bucket is a
 COALESCE over a 76-row mapping table, so `Other` mixes explicitly-mapped brands
@@ -103,17 +118,17 @@ The verbatim value survives as `brand_oracle` and as the export's
 *Brand (Oracle raw)* column.
 
 This is deliberately an **app-layer** step, not a `queries.py` change — the SQL
-stays reconciled to the workbook and its own 31-brand figure stays true. Two
+keeps the raw spelling, and its own 31-brand figure stays true. Two
 consequences to know:
 
-* `brand_bucket` still keys off the raw brand, so it is untouched and the
-  brand-bucket bars stay bit-for-bit identical to the workbook. `brand_mapping` maps
+* `brand_bucket` is keyed on the raw brand by rule, so the merge leaves it
+  untouched and the brand-bucket bars do not move. `brand_mapping` maps
   `CHP` → `Other` but `UEFA CHAMPIONS LEAGUE` → `Soccer` (and `TRB` → `Other`
   while `TOP RANK BOXING` → `Contact Sports`), so the merged `CHP` brand
-  legitimately shows **both** `Soccer` (8 SKUs) and `Other` (13 SKUs) in the
-  table. Re-deriving the bucket from the canonical name would move ~$167k from
-  `Other` into `Soccer` and break that parity. Do not "fix" it without
-  re-reconciling against the prod workbook.
+  legitimately shows **both** `Soccer` and `Other` in the table. Re-deriving
+  the bucket from the canonical name would move ~$167k from `Other` into
+  `Soccer`. That is a reasonable change, but it is a change to the bucket rule:
+  make it in `brand_mapping`, deliberately, and re-freeze the baseline.
 * `BRAND_CANON` covers only pairs where **both** spellings exist in the view's
   open records. Lone codes stay verbatim — `MCD` (McDonalds All American) and
   `TRB` (Top Rank Boxing) are opaque but they are not duplicates.
@@ -121,82 +136,88 @@ consequences to know:
 **4. Two KPIs deliberately do not reconcile.** *Unrealized Gross Margin* nets the
 market value of **priced** SKUs against the valuation of **all** SKUs, so
 unpriced inventory drags it down. The markup chip beside it uses priced rows for
-both numerator and denominator. That asymmetry is the workbook's own formula and
-is reproduced on purpose.
+both numerator and denominator. That asymmetry is a deliberate app rule: the
+margin card stays conservative while price coverage is incomplete, and the chip
+stays a like-for-like multiple.
 
-**5. Two value bases, because the workbook has two.** The *Current Market Value* and
+**5. Two value bases, by rule.** The *Current Market Value* and
 *Unrealized Gross Margin* KPIs read `market_value`, the **gross**
 `dn_price × qty`. The table's `WHOLESALE VALUE` column — and the potential
 profit, margin $/case, markup multiple and margin % derived from it — read
 `wholesale_value`, which applies a **0.8** Dealernet wholesale discount. The
-workbook draws exactly that line: its KPI is a plain `Sum([Dealernet Price per Case] *
-[Quantity Cases])` while its `WHOLESALE_VALUE` column carries the 0.8. Sourcing
-the KPIs from the discounted column understates both by 20% (it did, until
-2026-09-15). Do not "unify" the two bases.
+KPIs report the market at face value; the table reports what a wholesale sale
+would realize. Sourcing the KPIs from the discounted column understates both by
+20% (it did, until 2026-09-15). Do not "unify" the two bases.
 
-**6. The `- dev (1)` workbook's margin card is broken; use prod.** Workbook
-`33a989e4-1f42-46b6-8450-ee0650a8102c` has a stale hardcoded literal in
-*Unrealized Gross Margin* — `42549703.46 - Sum([Inventory Value])`, displaying
-$38,174,715.31 — so it drifts every time Dealernet orders land. The parity
-reference is **prod**, `8d898107-2c74-41a7-94b7-15909b773301`, which has the real
-formula.
+**6. Unpriced SKUs.** 23 Live SKUs have no Dealernet price (2026-11-23). Six
+are 2023-24 UEFA / Champions League items whose mapped subcategories (e.g.
+`Topps UEFA Club Competitions Chrome`) no longer exist in the offer feed and
+whose UPCs are not on Dealernet. One, `FGC005434` (Star Wars Galactic
+Antiquities), is a one-box-per-case product whose offers all carry
+`BOXES_PER_CASE = 1`, so the case rule excludes them.
 
 ## Reference figures
 
-Reproduce these before trusting any change to `queries.py` or `transforms.py`.
-**Sigma is the source of truth for the headline numbers, not this app.**
+**App baseline, 2026-11-23** (`output/baseline/2026-11-23_offer_api/`, Live).
+The frozen run is the reference for the next change: re-run the queries, diff
+per `item_number`, and explain every movement. The pre-change run sits beside
+it in `2026-11-23_pre_offer_api/`.
 
 | Measure | Value |
 |---|---|
-| SKUs | 238 |
-| Products | 126 |
+| SKUs | 282 |
+| Products | 150 |
 | Brands (canonical, what the header shows) | 20 |
 | Brands (raw Oracle spellings) | 31 |
 | Brand buckets | 10 |
-| Box types | 15 |
-| Cases | 11,292 |
-| Inventory valuation | $4,374,988.145311472 |
-| Inventory valuation (priced only) | $4,100,626.5655157333 |
-| Market value (gross, KPI basis) | $65,486,623.8097 |
-| Wholesale value (×0.8, table column + footer) | $52,389,299.03 |
-| Potential profit (footer) | $48,288,672.49 |
-| Unrealized gross margin | $61,111,635.66 |
-| Blended markup (priced) | 15.97× |
-| Mapping | 184 Mapped / 54 No Price |
-| Aging SKUs 0-3 / 3-6 / 6-12 / 12-24 / 24+ | 31 / 50 / 49 / 85 / 23 |
+| Box types | 17 |
+| Cases | 13,914.2 |
+| Inventory valuation | $5,346,491.27 |
+| Inventory valuation (priced only) | $5,097,698.68 |
+| Market value (gross, KPI basis) | $79,038,366.65 |
+| Wholesale value (×0.8, table column + footer) | $63,230,693.38 |
+| Potential profit (footer) | $58,132,994.65 |
+| Unrealized gross margin | $73,691,875.37 |
+| Blended markup (priced) | 15.50× |
+| Mapping | 259 Mapped / 23 No Price |
+| Match tier | 233 UPC Match / 26 Exact Year / 0 Split Year |
+| Aging SKUs 0-3 / 3-6 / 6-12 / 12-24 / 24+ | 50 / 30 / 81 / 90 / 31 |
+
+These are **query-level** figures (`inventory_sql()` output). The page then hides
+SKUs with zero quantity *and* zero cost (`tx.drop_empty_skus`), so on screen the
+same run reads 243 SKUs · 131 products · 18 brands · 15 box types · 223 Mapped /
+20 No Price. Cases, valuation, market value, margin and markup are unaffected
+(the hidden rows are all zero).
 
 Chart-level references, so a regression in one donut or bar is detectable rather
 than hidden inside a matching grand total:
 
 | Chart | Values |
 |---|---|
-| Aging by cases | 0-3 `1,228` · 3-6 `1,815` · 6-12 `2,894` · 12-24 `3,693` · 24+ `1,662` |
-| Aging by inventory value | `550,879.32` · `757,814.32` · `1,191,910.75` · `1,338,493.52` · `535,890.24` |
-| Brand bucket by cases | Baseball `5,814` · Basketball `1,799` · Entertainment `866` · Football `866` · Contact Sports `589` · NIL `529` · Other `446` · Soccer `183` · Formula One `180` · Tennis `20` |
-| Brand bucket by inventory value | Baseball `1,955,584.05` · Basketball `1,153,271.91` · Football `314,275.38` · Entertainment `296,810.26` · Other `190,362.90` · Contact Sports `189,516.94` · NIL `98,288.73` · Soccer `89,225.18` · Formula One `74,652.19` · Tennis `13,000.60` |
+| Aging by cases | 0-3 `2,988` · 3-6 `1,017` · 6-12 `4,120.7` · 12-24 `3,573.5` · 24+ `2,215` |
+| Aging by inventory value | `1,136,507.58` · `415,295.04` · `1,737,427.07` · `1,359,580.98` · `697,680.59` |
+| Brand bucket by cases | Baseball `6,137` · Football `2,440.95` · Basketball `2,245.25` · Entertainment `933` · Contact Sports `639` · NIL `529` · Other `386` · Formula One `300` · Soccer `264` · Tennis `40` |
+| Brand bucket by inventory value | Baseball `2,086,122.11` · Basketball `1,320,913.01` · Football `792,989.40` · Entertainment `330,926.43` · Contact Sports `216,555.33` · Other `170,215.10` · Formula One `165,401.76` · Soccer `138,494.63` · NIL `98,288.73` · Tennis `26,584.78` |
 
-Row-level spot check — `FGC006461-CSE`: qty `380`, unit cost `290.4444634407`,
-inventory value `110,368.896107466`, DN price `5,042.735751295337`, market value
-`1,916,239.585`, wholesale `1,532,991.67`, potential profit `1,422,622.77`,
-margin $/case `3,743.74`, markup `13.89`, margin % `0.928`, `386` listings,
+Row-level spot check — `FGC006461-CSE`: qty `379`, unit cost `290.4444634407`,
+inventory value `110,078.45`, DN price `5,104.06`, market value
+`1,934,438.35`, wholesale `1,547,550.68`, potential profit `1,437,472.23`,
+margin $/case `3,792.80`, markup `14.06`, margin % `0.9289`, `407` listings,
 `Exact Year`.
 
-Everything above was verified against the Sigma prod workbook column-for-column
-on **2026-09-15**, including all 238 aging-bucket assignments and all 31
-brand→bucket mappings. The SQL reproduces it exactly, so it is not the place
-to look first for a workbook mismatch — check the aggregation in
-`transforms.stat_cards` instead.
+What should and should not move between runs:
 
-The brand merge of caveat 3b sits **downstream** of that reconciliation: it
-renames a display column on the loaded frame and touches no measure, so every
-figure above still holds. The one number it moves is the header's brand count,
-31 → 20.
-
-Aging bucket counts move as `CURRENT_DATE()` advances — the buckets are computed
-from `DATEDIFF` against today, so a SKU migrates from `0-3 Months` to
-`3-6 Months` on its own. Market value, wholesale value, margin and markup also
-drift as new Dealernet orders land, because `case_price` is an all-time average
-with no transaction-date window. The counts and the valuation should hold.
+- **Holds** for an unchanged inventory snapshot: SKU / product / brand /
+  box-type counts, cases and inventory valuation. A change there from a pricing
+  edit means a join fanned out or dropped rows.
+- **Drifts on its own:** aging buckets move as `CURRENT_DATE()` advances (they
+  are computed by `DATEDIFF` against today). Market value, wholesale value,
+  margin, markup and listing counts move as new Dealernet offers land, because
+  `case_price` is an all-time average with no date window. Mapped / No Price can
+  move when a new product first gets offers or a UPC lands in the item master.
+- The brand merge of caveat 3b sits downstream of the SQL: it renames a display
+  column and touches no measure. The one number it moves is the header's brand
+  count, 31 → 20.
 
 ## Run locally
 
@@ -309,7 +330,7 @@ app dies on first import, so confirm the artifact list after adding a module.
 | File | Role |
 |---|---|
 | `streamlit_app.py` | Layout, session state, filters, table round-trip, drill-down, export |
-| `queries.py` | The single validated SQL statement |
+| `queries.py` | The single SQL statement |
 | `data.py` | `st.connection` wiring (local / SiS / SPCS) + the cached loader |
 | `transforms.py` | Formatters, filtering, KPI and chart aggregation, export shaping |
 | `style.py` | Scoped CSS, chrome builders, inline-SVG charts, table + panel HTML |
@@ -322,7 +343,7 @@ app dies on first import, so confirm the artifact list after adding a module.
 
 | HTML | Here | Why |
 |---|---|---|
-| `wholesale = dnPrice × qty` | `market_value` gross for the KPIs, `wholesale_value` `× 0.8` for the table column and margins | The mock predates the validated query; the workbook splits the two bases this way |
+| `wholesale = dnPrice × qty` | `market_value` gross for the KPIs, `wholesale_value` `× 0.8` for the table column and margins | The mock predates the two-basis rule (caveat 5) |
 | `AS OF: Sep 2026` | `As Of` `Live Snapshot` + `Data Pulled` | No as-of dimension exists in the view |
 | Bebas Neue + Inter + DM Mono | **Inter only** | Bebas went in `53b8fcd`; DM Mono followed — as the micro-label face it read as a competing typeface beside the native widgets. `font-variant-numeric: tabular-nums` replaces its digit alignment |
 | ALL-CAPS labels, wide tracking | **Title Case**, tracking 0 | Requested directly. Every `text-transform: uppercase` is gone and the paired `letter-spacing` was zeroed with it — tracking existed to open up caps. Acronyms (SKUs, DN, CSV, UTC, NIL) and the Oracle brand codes stay upper |
