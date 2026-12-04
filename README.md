@@ -49,8 +49,9 @@ per-trade timestamp and are the one true time series here: that is what the tabl
 12-month sparkline and the drill-down's 36-month chart plot. The two dimensions are
 independent, and one caveat follows from that — picking a past As-of re-pins the
 inventory and moves the chart's window, but the panel's headline
-`dealernet_price_per_case` stays the **all-time** average, so it will not equal the
-chart's last point.
+`dealernet_price_per_case` stays the **latest trade overall** (not the latest
+before the As-of date), and it is one trade where the chart plots monthly
+averages, so it will not equal the chart's last point.
 
 **Dealernet prices** come from the offer feed
 `DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`, joined on
@@ -58,9 +59,17 @@ chart's last point.
 (name, category, box type, UPCs; a SKU matches on any of a product's UPCs).
 Despite the name, the offer history is **completed trades only** (Mary and
 Srini, 2026-12-04): `TYPE` (*For Sale* / *Wanted*) says which side's listing a
-trade came from, and there are no open asks or bids in it. The price is the
-all-time average **case** trade price (`BOXES_PER_CASE > 1`), both `TYPE`s
-together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
+trade came from, and there are no open asks or bids in it. Since 2026-12-04
+(Srini) the price is the **most recent completed case trade**
+(`BOXES_PER_CASE > 1`, latest `TRANSACTION_DATE`, either `TYPE`). A product
+with no case trade falls back to its most recent **box** trade × the vault's
+`BOX_P_CASE`: box trades carry `BOXES_PER_CASE = 1`, so the feed itself cannot
+say how many boxes make a case. `price_source` (the *Price Source* filter and
+the Snapshot's mapping pill) reads `DN Case Trade` or `DN Box Trade`; *DN
+Trades* counts trades of that kind and *DN Latest* is the date of the trade
+used. Non-positive prices are skipped and same-instant ties break on
+`OFFER_HISTORY_ID`. Until 2026-12-04 the price was the all-time average case
+trade price. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
 
 1. **By UPC** (`year_priority` 0, *UPC Match*): the SKU's UPCs from two
    sources, UNIONed — `TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM` (dashes
@@ -81,7 +90,9 @@ together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
    suffix and its `(split year)` / `(single year)` Soccer category qualifiers are
    stripped for this join; `v2`+ stay, since the mapping names them.
 
-The lowest tier wins, then the product with the most trades.
+The lowest tier wins, then the product with the most case trades, then the most
+box trades (candidates are built from case and box trades alike, so a box-only
+product can match, but never displaces a case-traded one at the same tier).
 `year_match_type` surfaces the tier in the export. The Price Trend sparkline and
 the drill-down's price-history chart both bucket the same product's case trades by
 ET month, so neither can plot a different Dealernet product than the row it sits
@@ -98,7 +109,7 @@ the `0.8` literals in `queries.INVENTORY_SQL`; change them together.
   card, the table column and its footer, the *Unrealized Gross Margin* card and
   every per-row margin measure (potential profit, margin $/case, markup
   multiple, margin %).
-- `dealernet_price_per_case` (the raw average) and
+- `dealernet_price_per_case` (the raw latest-trade price) and
   `market_value = quantity × dn_case_price` (gross, un-rounded) are the 100%
   figures. They appear only in the SKU Snapshot and the export.
 
@@ -178,16 +189,27 @@ table's *DN Price / Case* is the 80% price. The 100% DN price and market value
 are kept in the SKU Snapshot (labelled "100%") and the export, so nothing is
 lost. Margin and the markup chip are about 20% lower than before as a result.
 
-**6. Unpriced SKUs.** 23 Live SKUs have no Dealernet price (2026-11-23). Six
-are 2023-24 UEFA / Champions League items whose mapped subcategories (e.g.
-`Topps UEFA Club Competitions Chrome`) no longer exist in the offer feed and
-whose UPCs are not on Dealernet. One, `FGC005434` (Star Wars Galactic
-Antiquities), is a one-box-per-case product whose trades all carry
-`BOXES_PER_CASE = 1`, so the case rule excludes them. `F24MCVM01` (Victor
-Wembanyama 2023-24 Online Exclusive) is the same case: since 2026-12-04 its
-`SKU_INFORMATION` UPC matches Dealernet product 10186, but all 42 of that
-product's trades are single-box, so it stays *No Price*. Pricing one-box
-products would mean changing the case rule, which has not been done.
+**6. Unpriced and box-priced SKUs.** 13 Live SKUs have no Dealernet price
+(2026-12-04, 12 on screen). Five are 2023-24 UEFA / Champions League items:
+four have mapped subcategories (e.g. `Topps UEFA Club Competitions Chrome`)
+that the feed has since renamed, and `FGC005122` (Dynasty) has no 23/4
+product in the feed at all; none has a UPC on Dealernet. The other eight have
+no `DEALERNET_SKU_MAPPINGS` row and no UPC match.
+
+Four SKUs are priced by the **box-trade fallback** (`DN Box Trade`), all
+previously *No Price*:
+
+| SKU | Dealernet product | Basis |
+|---|---|---|
+| `FGC005638` | 10645, 23/4 UEFA Museum (UPC) | $600 box × 12 = $7,200 / case |
+| `F24MCVM01` | 10186, Wembanyama Mercury (`SKU_INFORMATION` UPC) | $18,000 box × 1 |
+| `FGC005434` | 11320, Galactic Antiquities (attribute map) | $6,000 box × 1 |
+| `FGC007232-CSE` | 12464, Cactus Jack ASG (attribute map) | $1,808 box × 50; qty 0, hidden on screen |
+
+Two of those rest on questionable attribute mappings, kept because the
+mapping table says so: `FGC005434` is *Star Wars - Definitive* in the vault but
+mapped to *Galactic Antiquities*, and `FGC007232-CSE` is an ASG Mega box mapped
+to a Hobby product. Fix them in `DEALERNET_SKU_MAPPINGS`, not here.
 
 **6b. The Dealernet category backfill (2026-12-05/06).** Until then the offer
 history carried only the 9 legacy categories (Baseball, Basketball, Football,
@@ -211,6 +233,27 @@ it in `2026-11-23_pre_offer_api/`. A newer frozen run, taken just before the
 `SKU_INFORMATION` UPC source went in, is `2026-12-04_pre_sku_info/` (285 SKUs ·
 266 Mapped / 19 No Price · 240 UPC Match / 26 Exact Year). The figures below stay
 on 2026-11-23 until the category backfill (caveat 6b) is diffed and re-frozen.
+
+**Price-rule change, 2026-12-04** (latest trade instead of all-time average).
+A/B on one connection, frozen as `2026-12-04_pre_latest_trade/` and
+`2026-12-04_latest_trade/` (Live; feed loaded through 2026-12-03):
+
+| Measure (on screen, after `drop_empty_skus`) | Average | Latest trade |
+|---|---|---|
+| Priced / No Price | 231 / 15 | 234 / 12 |
+| Wholesale value (80%) | $64,355,454.77 | $81,645,225.60 |
+| Market value (100%) | $80,444,318.45 | $102,056,532.00 |
+| Unrealized gross margin | $58,949,823.88 | $76,239,594.71 |
+| Blended markup (priced) | 12.26× | 15.43× |
+
+Every inventory column, Live and As-of, is identical; so are the Dealernet
+product, tier, trade count, DN Latest and name of all 268 previously priced
+SKUs (265 of them change price). The sparkline is identical for every vault
+SKU. Query-level Mapped goes 268 → 272: the four box-priced SKUs of caveat 6,
+one of them hidden. The value rises because recent trades run above the old
+averages (median latest ÷ average 1.15×; the three Bowman Draft SKUs
+`FGC005971/72/73` alone add about $5.4M). The figure quoted when the rule was
+requested, about $82.7M, was not reproduced; no reading of the rule gave it.
 
 | Measure | Value |
 |---|---|
@@ -262,8 +305,11 @@ What should and should not move between runs:
 - **Drifts on its own:** aging buckets move as `CURRENT_DATE()` advances (they
   are computed by `DATEDIFF` against today). Market value, wholesale value,
   margin, markup and trade counts move as new Dealernet trades land, because
-  `case_price` is an all-time average with no date window. Mapped / No Price can
-  move when a new product first gets trades or a UPC lands in either UPC source.
+  `case_price` is the single latest trade. That makes them far more volatile
+  than the old all-time average: one trade can move a SKU by hundreds of
+  thousands (`FGC006390-CSE`, −$710K at 80% on one 2026-12-02 trade). Mapped /
+  No Price can move when a new product first gets trades or a UPC lands in
+  either UPC source.
 - The brand merge of caveat 3b sits downstream of the SQL: it renames a display
   column and touches no measure. The one number it moves is the header's brand
   count, 31 → 20.

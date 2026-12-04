@@ -4,8 +4,10 @@ How the dashboard's figures are built. This text used to appear in the dashboard
 collapsed "About these numbers" note under the KPI cards.
 
 - **Inventory Valuation** = Oracle unit cost per case × on-hand cases (book value).
-- **DN Price / Case** (table) = 80% of the Dealernet (DN) all-time average case
-  trade price. Dealernet's offer history is completed trades only: For Sale /
+- **DN Price / Case** (table) = 80% of the Dealernet (DN) price: the most recent
+  completed case trade, or, for a product with no case trade, its most recent
+  box trade × the Oracle boxes per case (*Price Source* says which). Dealernet's
+  offer history is completed trades only: For Sale /
   Wanted says which side's listing a trade came from, and no open asks or bids
   are used. The full 100% price is in the SKU Snapshot and the export.
 - **Wholesale Value** = 80% of the DN price × on-hand cases. It is the headline:

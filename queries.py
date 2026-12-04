@@ -34,8 +34,12 @@ Shape notes that the rest of the app depends on:
   trade (Mary and Srini, 2026-12-04): ``TYPE`` (For Sale / Wanted) says which
   side's listing the trade came from, and both are kept. No open asks or bids
   are in it, so the market price is purely what traded.
-  Price is the all-time average CASE trade price
-  (``BOXES_PER_CASE > 1``). Each SKU resolves to one Dealernet ``PRODUCT_ID``:
+  Price is the most recent completed CASE trade (``BOXES_PER_CASE > 1``; Srini,
+  2026-12-04); a product with no case trade falls back to its most recent BOX
+  trade x the vault's ``BOX_P_CASE`` (box trades carry ``BOXES_PER_CASE = 1``).
+  ``price_source`` names which (``DN Case Trade`` / ``DN Box Trade``). It is
+  the latest trade overall, regardless of As-of. Each SKU resolves to one
+  Dealernet ``PRODUCT_ID``:
   first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM`` UNION
   ``EDP_SILVER.PRODUCT.SKU_INFORMATION``, against any of the product's
   ``UPCS`` / ``UPC_DETAILS``, leading zeros trimmed both sides), then by the
@@ -50,7 +54,8 @@ Shape notes that the rest of the app depends on:
   Value (100%)"; ``wholesale_value`` applies a 0.8 wholesale factor and is the
   headline: the Wholesale Value KPI, the table's WHOLESALE VALUE column and its
   footer, the Unrealized Gross Margin KPI and the profit/margin/markup columns
-  all read it. ``dealernet_price_per_case`` stays the raw (100%) average and
+  all read it. ``dealernet_price_per_case`` stays the raw (100%) latest-trade
+  price and
   ``dn_price_80_per_case`` is the same price x 0.8, which is what the table's
   DN Price / Case column shows. Every 0.8 here mirrors
   ``transforms.WHOLESALE_FACTOR``; change them together.
@@ -62,33 +67,45 @@ from datetime import date
 # No bind parameters. The only input is the As-of date, which inventory_sql()
 # accepts solely as a ``datetime.date``; everything else user-supplied is
 # applied downstream in pandas (transforms.apply_filters).
-# Dealernet price CTEs, shared by INVENTORY_SQL (one all-time price per SKU) and
-# DN_PRICE_HISTORY_SQL (the same SKU's PRODUCT_ID, priced per month), so the
+# Dealernet price CTEs, shared by INVENTORY_SQL (one latest-trade price per SKU)
+# and DN_PRICE_HISTORY_SQL (the same SKU's PRODUCT_ID, priced per month), so the
 # sparkline can never pick a different Dealernet product than the row it sits
 # in. Ends with the comma that separates it from the next CTE.
 #
-# Only CASE trades count (BOXES_PER_CASE > 1; PRICE is then the case price), both
-# TYPEs together: For Sale and Wanted name the side whose listing the completed
-# trade came from, not open asks and bids. The feed versions box types 'Blaster v1',
-# 'Blaster v2', ...; the mapping table names v1 bare ('Blaster') and keeps v2+,
-# so only a trailing ' v1' is stripped before the attribute join.
-_DN_CTES = """dn_offers AS (
-    -- SILVER offer history carries no name / UPC / category text; those come
-    -- from SILVER products (one row per PRODUCT_ID). YEAR_CLEANED stays the
-    -- offer row's.
+# Price rule (Srini, 2026-12-04): the most recent completed CASE trade
+# (BOXES_PER_CASE > 1; PRICE is then the case price); a product with no case trade
+# falls back to its most recent BOX trade, which INVENTORY_SQL scales by Oracle's
+# BOX_P_CASE (box trades carry BOXES_PER_CASE = 1, so the feed cannot say how
+# many boxes make a case). Both TYPEs together: For Sale and Wanted name the side
+# whose listing the completed trade came from, not open asks and bids. The
+# sparkline and the drill-down chart still plot CASE trades only (dn_offers).
+# The feed versions box types 'Blaster v1', 'Blaster v2', ...; the mapping table
+# names v1 bare ('Blaster') and keeps v2+, so only a trailing ' v1' is stripped
+# before the attribute join.
+_DN_CTES = """dn_trades AS (
+    -- Every completed trade, case and box. SILVER offer history carries no
+    -- name / UPC / category text; those come from SILVER products (one row per
+    -- PRODUCT_ID). YEAR_CLEANED stays the trade row's.
     SELECT
         o.PRODUCT_ID,
+        o.OFFER_HISTORY_ID,
         p.NAME,
         p.CATEGORY,
         TRIM(p.SUBCATEGORY)                              AS subcategory,
         REGEXP_REPLACE(TRIM(p.BOX_TYPE), ' v1$', '')     AS box_type_norm,
         o.YEAR_CLEANED,
         o.PRICE,
-        o.TRANSACTION_DATE_ET
+        o.TRANSACTION_DATE,
+        o.TRANSACTION_DATE_ET,
+        COALESCE(o.BOXES_PER_CASE, 0) > 1                AS is_case
     FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API o
     JOIN DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API p
         ON p.PRODUCT_ID = o.PRODUCT_ID
-    WHERE o.BOXES_PER_CASE > 1
+),
+
+dn_offers AS (
+    -- CASE trades only: what the sparkline plots.
+    SELECT * FROM dn_trades WHERE is_case
 ),
 
 dn_product_upc AS (
@@ -129,14 +146,15 @@ sku_upc AS (
 
 dn_product_attrs AS (
     -- The feed qualifies some categories ('Soccer (split year)', 'Soccer
-    -- (single year)'); the mapping table names them bare.
+    -- (single year)'); the mapping table names them bare. Built from ALL trades,
+    -- so a box-only product can still be matched and priced by the box fallback.
     SELECT DISTINCT
         PRODUCT_ID,
         REGEXP_REPLACE(CATEGORY, ' [(].*[)]$', '')       AS CATEGORY,
         subcategory,
         box_type_norm,
         YEAR_CLEANED
-    FROM dn_offers
+    FROM dn_trades
 ),
 
 dn_sku_product AS (
@@ -174,30 +192,66 @@ dn_sku_name AS (
     GROUP BY SKU
 ),
 
+dn_latest AS (
+    -- The most recent trade per product and kind (case / box). A non-positive
+    -- PRICE (21 feed rows on 2026-12-04) is never "the price"; two trades at the
+    -- same instant (3 feed products) break on OFFER_HISTORY_ID so the pick is
+    -- stable. Neither touched a vault SKU on 2026-12-04.
+    SELECT PRODUCT_ID, is_case, PRICE, TRANSACTION_DATE_ET
+    FROM dn_trades
+    WHERE PRICE > 0
+    QUALIFY ROW_NUMBER() OVER (
+        PARTITION BY PRODUCT_ID, is_case
+        ORDER BY TRANSACTION_DATE DESC, OFFER_HISTORY_ID DESC
+    ) = 1
+),
+
+dn_product_stats AS (
+    SELECT
+        PRODUCT_ID,
+        MAX(NAME)                                        AS dn_product_name,
+        COUNT_IF(is_case)                                AS n_case,
+        COUNT_IF(NOT is_case)                            AS n_box
+    FROM dn_trades
+    GROUP BY PRODUCT_ID
+),
+
 dn_prices AS (
     SELECT
         sp.SKU,
         sp.PRODUCT_ID,
-        MIN(sp.year_priority)                            AS year_priority,
-        MAX(o.NAME)                                      AS dn_product_name,
-        AVG(o.PRICE)                                     AS case_price,
-        COUNT(*)                                         AS dn_listing_count,
-        MAX(o.TRANSACTION_DATE_ET)                       AS dn_latest_date
+        sp.year_priority,
+        s.dn_product_name,
+        s.n_case,
+        s.n_box,
+        lc.PRICE                                         AS last_case_price,
+        lc.TRANSACTION_DATE_ET                           AS last_case_date,
+        lb.PRICE                                         AS last_box_price,
+        lb.TRANSACTION_DATE_ET                           AS last_box_date
     FROM (SELECT SKU, PRODUCT_ID, MIN(year_priority) AS year_priority
           FROM dn_sku_product GROUP BY SKU, PRODUCT_ID) sp
-    JOIN dn_offers o
-        ON o.PRODUCT_ID = sp.PRODUCT_ID
-    GROUP BY sp.SKU, sp.PRODUCT_ID
+    JOIN dn_product_stats s
+        ON s.PRODUCT_ID = sp.PRODUCT_ID
+    LEFT JOIN dn_latest lc
+        ON lc.PRODUCT_ID = sp.PRODUCT_ID AND lc.is_case
+    LEFT JOIN dn_latest lb
+        ON lb.PRODUCT_ID = sp.PRODUCT_ID AND NOT lb.is_case
+    WHERE lc.PRICE IS NOT NULL OR lb.PRICE IS NOT NULL
 ),
 
 dn_prices_deduped AS (
+    -- Lowest tier wins, then the product with the most case trades, then the most
+    -- box trades, so a box-only product never displaces a case-traded one at the
+    -- same tier. The case price is resolved in INVENTORY_SQL, where BOX_P_CASE is.
     SELECT
         p.SKU,
         COALESCE(n.ORACLE_SKU_NAME, p.dn_product_name)   AS ORACLE_SKU_NAME,
-        p.case_price,
-        p.dn_listing_count,
-        p.dn_latest_date,
-        'DN Live'                                        AS price_source,
+        p.last_case_price,
+        p.last_case_date,
+        p.last_box_price,
+        p.last_box_date,
+        p.n_case,
+        p.n_box,
         p.year_priority,
         p.PRODUCT_ID                                     AS product_id
     FROM dn_prices p
@@ -205,7 +259,7 @@ dn_prices_deduped AS (
         ON n.SKU = p.SKU
     QUALIFY ROW_NUMBER() OVER (
         PARTITION BY p.SKU
-        ORDER BY p.year_priority ASC, p.dn_listing_count DESC
+        ORDER BY p.year_priority ASC, p.n_case DESC, p.n_box DESC
     ) = 1
 ),
 
@@ -285,6 +339,33 @@ WITH brand_mapping AS (
           )
       )
     GROUP BY ITEM_NUMBER
+),
+
+dn_sku_price AS (
+    -- The price rule, resolved per ITEM_NUMBER because the box fallback needs the
+    -- vault's BOX_P_CASE: the latest case trade, else the latest box trade x
+    -- BOX_P_CASE. A match with neither (box-only and no usable BOX_P_CASE) is
+    -- dropped, so the SKU reads No Price rather than carrying a per-box price.
+    -- price_source, dn_listing_count and dn_latest_date describe the trade kind
+    -- that set the price.
+    SELECT
+        b.*,
+        COALESCE(b.last_case_price, b.box_case_price)           AS case_price,
+        IFF(b.last_case_price IS NOT NULL,
+            'DN Case Trade', 'DN Box Trade')                    AS price_source,
+        IFF(b.last_case_price IS NOT NULL, b.n_case, b.n_box)   AS dn_listing_count,
+        IFF(b.last_case_price IS NOT NULL,
+            b.last_case_date, b.last_box_date)                  AS dn_latest_date
+    FROM (
+        SELECT
+            v.item_number,
+            dp.*,
+            dp.last_box_price * NULLIF(v.boxes_per_case, 0)     AS box_case_price
+        FROM vault v
+        JOIN dn_prices_deduped dp
+            ON dp.SKU = v.item_key
+    ) b
+    WHERE COALESCE(b.last_case_price, b.box_case_price) IS NOT NULL
 )
 
 SELECT
@@ -364,8 +445,8 @@ SELECT
     END                                                         AS mapping_status
 
 FROM vault v
-LEFT JOIN dn_prices_deduped dp
-    ON v.item_key = dp.sku
+LEFT JOIN dn_sku_price dp
+    ON dp.item_number = v.item_number
 LEFT JOIN brand_mapping bm
     ON UPPER(TRIM(v.brand)) = UPPER(TRIM(bm.brand_oracle))
 
@@ -413,9 +494,9 @@ def inventory_sql(as_of: date | None = None) -> str:
 #
 # The SKU's Dealernet match is the one INVENTORY_SQL chose: dn_prices_deduped
 # picks one PRODUCT_ID per SKU, and its case trades are bucketed by ET month.
-# That makes each month an exact slice of the row's all-time DN Price / Case.
-# A month with no case trades produces no row. The loader keeps that month as a
-# gap, never a zero.
+# Those are the same case trades the row's DN Price / Case is the latest of; a
+# box-priced SKU has none, so it draws no line. A month with no case trades
+# produces no row. The loader keeps that month as a gap, never a zero.
 #
 # {window_start} / {window_end} are ISO dates rendered from datetime.date only
 # (see dn_price_history_sql). The end bound is exclusive.
@@ -495,8 +576,10 @@ def dn_price_history_sql(as_of: date | None = None) -> str:
 # the whole offer table on every row click. It therefore cannot drift to a different
 # Dealernet product than the row it sits in.
 #
-# BOXES_PER_CASE > 1 and AVG(PRICE) MUST match _DN_CTES.dn_offers exactly, or the
-# chart's last point will not reconcile with the panel's DN Price / Case cell.
+# BOXES_PER_CASE > 1 MUST match _DN_CTES.dn_offers (is_case) exactly, so the chart
+# plots the same case trades the panel's DN Price / Case is the latest of. The
+# chart's points are monthly averages and the panel is one trade, so the two are
+# not expected to be equal.
 #
 # {product_id} is an integer rendered from int() only, and {window_start} /
 # {window_end} are ISO dates from datetime.date only - see detail_price_history_sql.

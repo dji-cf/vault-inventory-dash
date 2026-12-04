@@ -1,0 +1,64 @@
+{
+  "label": "2026-12-04_pre_latest_trade",
+  "run_date": "2026-12-04",
+  "role": "POWER_ANALYST_ORACLE_PROD",
+  "secondary_roles": "NONE",
+  "live": {
+    "rows": 285,
+    "skus": 285,
+    "item_keys": 283,
+    "products": 152,
+    "brands_raw": 32,
+    "box_types": 18,
+    "cases": 14029.2,
+    "inventory_valuation": 5405630.8876,
+    "priced_only_valuation": 5249367.5836,
+    "market_value": 80444318.4473,
+    "wholesale_value": 64355454.77,
+    "mapped": 268,
+    "no_price": 17,
+    "year_match_type": {
+      "UPC Match": 242,
+      "Exact Year": 26,
+      "None": 17
+    }
+  },
+  "as_of_2026-11-30": {
+    "rows": 285,
+    "skus": 285,
+    "item_keys": 283,
+    "products": 152,
+    "brands_raw": 32,
+    "box_types": 18,
+    "cases": 14029.2,
+    "inventory_valuation": 5405630.8876,
+    "priced_only_valuation": 5249367.5836,
+    "market_value": 80444318.4473,
+    "wholesale_value": 64355454.77,
+    "mapped": 268,
+    "no_price": 17,
+    "year_match_type": {
+      "UPC Match": 242,
+      "Exact Year": 26,
+      "None": 17
+    }
+  },
+  "price_history": {
+    "rows": 3634,
+    "item_keys": 916,
+    "months": [
+      "2026-01-01",
+      "2026-02-01",
+      "2026-03-01",
+      "2026-04-01",
+      "2026-05-01",
+      "2026-06-01",
+      "2026-07-01",
+      "2026-08-01",
+      "2026-09-01",
+      "2026-10-01",
+      "2026-11-01",
+      "2026-12-01"
+    ]
+  }
+}

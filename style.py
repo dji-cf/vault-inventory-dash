@@ -1644,8 +1644,8 @@ def detail_chart_html(hist, *, unit_cost, as_of=None, error=None,
     if thin:
         notes.append(f"<em>{thin} of {len(priced)}</em> priced months rest on a "
                      f"single trade, drawn as a hollow point.")
-    notes.append("The panel's DN Price / Case is the <em>all-time</em> average over "
-                 "every case trade, so it will not equal this line's last point.")
+    notes.append("The panel's DN Price / Case is the single <em>most recent</em> case "
+                 "trade (DN Latest), so it need not equal this line's last point.")
     notes.append("Unit cost is the snapshot's per-case cost &#8212; a flat reference, "
                  "not a cost history.")
     notes.append(f"Window ends with the As-of month ({as_of:%b %Y})."
@@ -1710,14 +1710,16 @@ TIP_AGING = (
     "no street date recorded."
 )
 TIP_DN_SOURCE = (
-    "Average Dealernet case price over every completed trade in Dealernet's offer "
-    "history, all time. Each trade is tagged For Sale or Wanted by which side's listing "
-    "it came from; both are included, and no open asks or bids are used. The Dealernet "
+    "Dealernet case price from the most recent completed case trade in Dealernet's "
+    "offer history; a product with no case trade uses its most recent box trade x the "
+    "Oracle boxes per case (Price Source says which). Each trade is tagged For Sale or "
+    "Wanted by which side's listing it came from; both are included, and no open asks "
+    "or bids are used. The Dealernet "
     "product is matched to the SKU by UPC, else by the Dealernet SKU mapping on category, "
     "subcategory, box type and year (exact year, else year-1, else year-2)."
 )
 TIP_DN_PRICE = (
-    "DN Price / Case at 80%: the Dealernet average case price x 0.8 wholesale factor, "
+    "DN Price / Case at 80%: the Dealernet case price x 0.8 wholesale factor, "
     "the price behind Wholesale Value. The full (100%) price is in the SKU Snapshot "
     "and the export. " + TIP_DN_SOURCE
 )
