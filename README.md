@@ -19,8 +19,8 @@ HTML disagree on how something looks, the HTML is right.
 | Aging composition | Two donuts — cases and inventory value, by aging bucket |
 | Inventory by brand | Two sorted bar charts — cases and inventory value, by brand bucket |
 | Product detail | 15 columns: the product name plus 4 banded groups (Identity, Inventory, Pricing, Margin), sortable, with a footer total row |
-| Drill-down | Click any row for the SKU Snapshot: every field the table drops (Dealernet name, street date, brand, pack config, mapping, listings, DN Latest), DN Price and Market Value at both 100% and 80%, and a 36-month price history chart |
-| Price history | In the SKU Snapshot: monthly Dealernet case **offer** price over 36 months — the wholesale (80%) line in front, the raw 100% behind it, a dashed unit-cost reference and a per-month offer-count strip. Months with no offers are gaps, never zeros; a month backed by a single offer is drawn as a hollow point |
+| Drill-down | Click any row for the SKU Snapshot: every field the table drops (Dealernet name, street date, brand, pack config, mapping, DN Trades, DN Latest), DN Price and Market Value at both 100% and 80%, and a 36-month price history chart |
+| Price history | In the SKU Snapshot: monthly Dealernet case **trade** price over 36 months — the wholesale (80%) line in front, the raw 100% behind it, a dashed unit-cost reference and a per-month trade-count strip. Months with no trades are gaps, never zeros; a month backed by a single trade is drawn as a hollow point |
 
 Filters: a mapping toggle (ALL / MAPPED / NO PRICE), free-text search over
 product name and item number, and five dropdowns (brand bucket, aging bucket,
@@ -44,7 +44,7 @@ record, and the header reads `LIVE SNAPSHOT` beside a `DATA PULLED` stamp —
 relative age, absolute timestamp on hover. The **As of** picker pins the version
 open on a chosen month-end instead.
 
-Inventory therefore moves only in month-end steps, while Dealernet offers carry a
+Inventory therefore moves only in month-end steps, while Dealernet trades carry a
 per-trade timestamp and are the one true time series here: that is what the table's
 12-month sparkline and the drill-down's 36-month chart plot. The two dimensions are
 independent, and one caveat follows from that — picking a past As-of re-pins the
@@ -55,13 +55,25 @@ chart's last point.
 **Dealernet prices** come from the offer feed
 `DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`, joined on
 `PRODUCT_ID` to `DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API`
-(name, category, box type, UPCs; a SKU matches on any of a product's UPCs): the all-time
-average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
-(*Wanted*) together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
+(name, category, box type, UPCs; a SKU matches on any of a product's UPCs).
+Despite the name, the offer history is **completed trades only** (Mary and
+Srini, 2026-12-04): `TYPE` (*For Sale* / *Wanted*) says which side's listing a
+trade came from, and there are no open asks or bids in it. The price is the
+all-time average **case** trade price (`BOXES_PER_CASE > 1`), both `TYPE`s
+together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
 
-1. **By UPC** (`year_priority` 0, *UPC Match*): the SKU's UPCs from
-   `TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM` (dashes stripped) against
-   the product's `UPCS` array and `UPC_DETAILS` UPCs (any match).
+1. **By UPC** (`year_priority` 0, *UPC Match*): the SKU's UPCs from two
+   sources, UNIONed — `TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM` (dashes
+   stripped) and `EDP_SILVER.PRODUCT.SKU_INFORMATION` — against the product's
+   `UPCS` array and `UPC_DETAILS` UPCs (any match). `SKU_INFORMATION` stores the
+   UPC as decimal text (`887521138463.0`) or `nan`: the `.0` is stripped and
+   `nan` skipped. Its `BASE_SKU` is filled for `FGC` rows only and a product's
+   UPC can sit on its `-CSE` row, so it is keyed on `SKU` minus the `-CSE` /
+   `-DB` suffix. Leading zeros are trimmed on **both** sides, because about 300
+   Dealernet UPCs are 13-digit codes with a leading `0`; a UPC that trims to
+   nothing (all zeros) never matches. Sean flagged the second source on
+   2026-11-09; on 2026-12-04 it added one match the supplier master lacks
+   (`F24MCVM01` → product 10186, see caveat 6).
 2. **Else by attributes**: `EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS` on
    (category, subcategory, box type, year) with a three-tier year fallback —
    exact, then year−1, then year−2 — because a split-year product (e.g. a 23/24
@@ -69,9 +81,9 @@ average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
    suffix and its `(split year)` / `(single year)` Soccer category qualifiers are
    stripped for this join; `v2`+ stay, since the mapping names them.
 
-The lowest tier wins, then the product with the most listings.
+The lowest tier wins, then the product with the most trades.
 `year_match_type` surfaces the tier in the export. The Price Trend sparkline and
-the drill-down's price-history chart both bucket the same product's case offers by
+the drill-down's price-history chart both bucket the same product's case trades by
 ET month, so neither can plot a different Dealernet product than the row it sits
 in: `INVENTORY_SQL` carries the resolved `PRODUCT_ID` as `dn_product_id`, and the
 drill-down queries the offer feed on that id directly rather than re-resolving the
@@ -170,15 +182,35 @@ lost. Margin and the markup chip are about 20% lower than before as a result.
 are 2023-24 UEFA / Champions League items whose mapped subcategories (e.g.
 `Topps UEFA Club Competitions Chrome`) no longer exist in the offer feed and
 whose UPCs are not on Dealernet. One, `FGC005434` (Star Wars Galactic
-Antiquities), is a one-box-per-case product whose offers all carry
-`BOXES_PER_CASE = 1`, so the case rule excludes them.
+Antiquities), is a one-box-per-case product whose trades all carry
+`BOXES_PER_CASE = 1`, so the case rule excludes them. `F24MCVM01` (Victor
+Wembanyama 2023-24 Online Exclusive) is the same case: since 2026-12-04 its
+`SKU_INFORMATION` UPC matches Dealernet product 10186, but all 42 of that
+product's trades are single-box, so it stays *No Price*. Pricing one-box
+products would mean changing the case rule, which has not been done.
+
+**6b. The Dealernet category backfill (2026-12-05/06).** Until then the offer
+history carried only the 9 legacy categories (Baseball, Basketball, Football,
+Entertainment, Combat Sports, Racing, Tennis, Soccer split / single year).
+Multi Sports (category id 521, NCAA / NIL) and about 30 others had no trades,
+so `FGC005116` (Inception) priced at nothing even though its STG_SPS box UPC
+already matches product 8775 (2023 Bowman Inception University, Multi Sports).
+Mary is backfilling those categories to January 2024. Nothing in the SQL filters
+on category, so the backfill flows in on its own and match counts and totals
+will move. Only the UPC tier can reach the new categories:
+`DEALERNET_SKU_MAPPINGS` has rows for the 9 legacy categories only, so the
+attribute fallback needs rows added upstream first. Diff against
+`output/baseline/2026-12-04_pre_sku_info/` and re-freeze once it lands.
 
 ## Reference figures
 
 **App baseline, 2026-11-23** (`output/baseline/2026-11-23_offer_api/`, Live).
 The frozen run is the reference for the next change: re-run the queries, diff
 per `item_number`, and explain every movement. The pre-change run sits beside
-it in `2026-11-23_pre_offer_api/`.
+it in `2026-11-23_pre_offer_api/`. A newer frozen run, taken just before the
+`SKU_INFORMATION` UPC source went in, is `2026-12-04_pre_sku_info/` (285 SKUs ·
+266 Mapped / 19 No Price · 240 UPC Match / 26 Exact Year). The figures below stay
+on 2026-11-23 until the category backfill (caveat 6b) is diffed and re-frozen.
 
 | Measure | Value |
 |---|---|
@@ -219,7 +251,7 @@ than hidden inside a matching grand total:
 Row-level spot check — `FGC006461-CSE`: qty `379`, unit cost `290.4444634407`,
 inventory value `110,078.45`, DN price `5,104.06` (80%: `4,083.25`), market value
 `1,934,438.35`, wholesale `1,547,550.68`, potential profit `1,437,472.23`,
-margin $/case `3,792.80`, markup `14.06`, margin % `0.9289`, `407` listings,
+margin $/case `3,792.80`, markup `14.06`, margin % `0.9289`, `407` trades,
 `Exact Year`.
 
 What should and should not move between runs:
@@ -229,9 +261,9 @@ What should and should not move between runs:
   edit means a join fanned out or dropped rows.
 - **Drifts on its own:** aging buckets move as `CURRENT_DATE()` advances (they
   are computed by `DATEDIFF` against today). Market value, wholesale value,
-  margin, markup and listing counts move as new Dealernet offers land, because
+  margin, markup and trade counts move as new Dealernet trades land, because
   `case_price` is an all-time average with no date window. Mapped / No Price can
-  move when a new product first gets offers or a UPC lands in the item master.
+  move when a new product first gets trades or a UPC lands in either UPC source.
 - The brand merge of caveat 3b sits downstream of the SQL: it renames a display
   column and touches no measure. The one number it moves is the header's brand
   count, 31 → 20.

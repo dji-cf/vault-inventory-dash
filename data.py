@@ -37,7 +37,7 @@ _SPCS_TOKEN_PATH = "/snowflake/session/token"
 # together and the freshness stamp cannot drift away from the data it describes.
 _TTL = timedelta(hours=2)
 
-# Floor on the drill-down chart's x-axis, in months. A SKU whose offers all fall in
+# Floor on the drill-down chart's x-axis, in months. A SKU whose trades all fall in
 # the last month or two keeps a window this wide, so the line occupies the slice of
 # time it really covers instead of being stretched across the whole chart. Matches
 # the sparkline's 12-month window, so the two read on the same timescale.
@@ -255,9 +255,9 @@ def load_dn_price_history(as_of: date | None = None) -> dict[str, tuple[list[dat
 
     Returns ``{item_key: (months, prices)}``. ``months`` is the fixed 12-month
     window from ``queries.trend_months(as_of)``, oldest first. ``prices`` is
-    aligned to it, with NaN for a month that had no Dealernet case orders. Gaps
+    aligned to it, with NaN for a month that had no Dealernet case trades. Gaps
     are never filled with 0, because a zero would read as a price collapse. SKUs
-    with no orders in the window are absent; the renderer treats a missing key
+    with no trades in the window are absent; the renderer treats a missing key
     as "Insufficient price history".
     """
     months = queries.trend_months(as_of)
@@ -278,15 +278,15 @@ def load_dn_price_history(as_of: date | None = None) -> dict[str, tuple[list[dat
 def load_sku_price_history(
     product_id, as_of: date | None = None
 ) -> tuple[list[date], list[float], list[int]]:
-    """Monthly Dealernet case price + offer count for ONE product.
+    """Monthly Dealernet case price + trade count for ONE product.
 
     Returns ``(months, prices, counts)``, three parallel lists aligned to the
     window from ``queries.detail_months(as_of)``, oldest first. A month with no
-    Dealernet case offers carries ``NaN`` price and ``0`` count — never a zero
+    Dealernet case trades carries ``NaN`` price and ``0`` count — never a zero
     price, which would read as a collapse rather than an absence (the same rule
     load_dn_price_history follows).
 
-    LEADING empty months are trimmed, so a product whose offers only begin part
+    LEADING empty months are trimmed, so a product whose trades only begin part
     way through the window renders the months it has rather than a line crammed
     into the right-hand third. Interior and trailing gaps are kept: a trailing gap
     is the meaningful fact that nothing has traded lately.

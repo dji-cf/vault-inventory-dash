@@ -24,20 +24,25 @@ Shape notes that the rest of the app depends on:
   and it is why some SKUs carry a zero or negative ``quantity_cases``. The
   charts clamp for it and the UI captions it; do not "fix" it by filtering here.
 * Dealernet prices come from the SILVER offer feed
-  ``DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`` (one row
-  per trade; asks and bids together), joined on ``PRODUCT_ID`` to
+  ``DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API``, joined on
+  ``PRODUCT_ID`` to
   ``DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API`` (one row per
   product: name, category, subcategory, box type, UPCs). Source per Mary
   Nikhitha Gode (Data Eng): Slack 2026-11-25 (both tables, fully backfilled,
   daily) and email 2026-12-03 (map by UPC, match ANY of the product's UPCs).
-  Price is the all-time average CASE offer price
+  Despite its name, the offer history holds COMPLETED TRADES only, one row per
+  trade (Mary and Srini, 2026-12-04): ``TYPE`` (For Sale / Wanted) says which
+  side's listing the trade came from, and both are kept. No open asks or bids
+  are in it, so the market price is purely what traded.
+  Price is the all-time average CASE trade price
   (``BOXES_PER_CASE > 1``). Each SKU resolves to one Dealernet ``PRODUCT_ID``:
-  first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM`` against any
-  of the product's ``UPCS`` / ``UPC_DETAILS``), then by the
+  first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM`` UNION
+  ``EDP_SILVER.PRODUCT.SKU_INFORMATION``, against any of the product's
+  ``UPCS`` / ``UPC_DETAILS``, leading zeros trimmed both sides), then by the
   attribute mapping ``EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS`` on (category,
   subcategory, box type, year) with a three-tier year fallback — exact, then
   year-1, then year-2 — because split-year products (e.g. 23/24) are mapped as
-  2024 while the offers carry 2023. The feed's ' v1' box-type suffix and its
+  2024 while the trades carry 2023. The feed's ' v1' box-type suffix and its
   '(split year)' / '(single year)' category qualifiers are stripped for the
   attribute join. ``year_priority`` records which tier won (0 = UPC).
 * Two value measures, on purpose: ``market_value`` is the GROSS
@@ -62,8 +67,9 @@ from datetime import date
 # sparkline can never pick a different Dealernet product than the row it sits
 # in. Ends with the comma that separates it from the next CTE.
 #
-# Only CASE offers count (BOXES_PER_CASE > 1; PRICE is then the case price), asks
-# (For Sale) and bids (Wanted) together. The feed versions box types 'Blaster v1',
+# Only CASE trades count (BOXES_PER_CASE > 1; PRICE is then the case price), both
+# TYPEs together: For Sale and Wanted name the side whose listing the completed
+# trade came from, not open asks and bids. The feed versions box types 'Blaster v1',
 # 'Blaster v2', ...; the mapping table names v1 bare ('Blaster') and keeps v2+,
 # so only a trailing ' v1' is stripped before the attribute join.
 _DN_CTES = """dn_offers AS (
@@ -89,14 +95,36 @@ dn_product_upc AS (
     -- One row per (product, UPC); a SKU matches on ANY of a product's UPCs
     -- (Mary, 2026-12-03). UPCS is an array; UPC_DETAILS ({type, upc} objects)
     -- held 10 pairs missing from UPCS on 2026-12-04, so both are read.
-    SELECT p.PRODUCT_ID, TRIM(REPLACE(u.value::STRING, '-', '')) AS upc
+    -- Leading zeros are trimmed on BOTH sides of the UPC join: ~300 Dealernet
+    -- UPCs are 13-digit codes with a leading '0' ('0196214111561') for what
+    -- our side holds as 12 digits. Trimming changed no existing match.
+    SELECT p.PRODUCT_ID, LTRIM(TRIM(REPLACE(u.value::STRING, '-', '')), '0') AS upc
     FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API p,
          LATERAL FLATTEN(INPUT => p.UPCS) u
     UNION
-    SELECT p.PRODUCT_ID, TRIM(REPLACE(u.value:upc::STRING, '-', '')) AS upc
+    SELECT p.PRODUCT_ID, LTRIM(TRIM(REPLACE(u.value:upc::STRING, '-', '')), '0') AS upc
     FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API p,
          LATERAL FLATTEN(INPUT => p.UPC_DETAILS) u
     WHERE u.value:upc IS NOT NULL
+),
+
+sku_upc AS (
+    -- Our FGC -> UPC codes, from two sources UNIONed (Sean, 2026-11-09): the
+    -- supplier item master (dashed UPCs) and EDP's SKU_INFORMATION, which adds
+    -- codes the master lacks (F24MCVM01 on 2026-12-04). SKU_INFORMATION stores
+    -- UPC as decimal text ('887521138463.0') or 'nan', and fills BASE_SKU for
+    -- FGC rows only - a product's UPC can sit on its -CSE row - so it is keyed
+    -- on SKU minus the -CSE / -DB suffix, the vault's item_key rule. A UPC of
+    -- all zeros trims to '' and is dropped at the join.
+    SELECT BASE_SKU AS SKU, LTRIM(REPLACE(TRIM(UPC), '-', ''), '0') AS upc
+    FROM TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM
+    WHERE UPC IS NOT NULL
+    UNION
+    SELECT REPLACE(REPLACE(TRIM(SKU), '-CSE', ''), '-DB', '') AS SKU,
+           LTRIM(REGEXP_REPLACE(TRIM(UPC), '[.]0$', ''), '0') AS upc
+    FROM EDP_SILVER.PRODUCT.SKU_INFORMATION
+    WHERE UPC IS NOT NULL
+      AND LOWER(TRIM(UPC)) <> 'nan'
 ),
 
 dn_product_attrs AS (
@@ -112,20 +140,21 @@ dn_product_attrs AS (
 ),
 
 dn_sku_product AS (
-    -- Priority 0: UPC match. The supplier item master gives each FGC its UPCs
-    -- (dashed); a hit names the Dealernet product outright.
+    -- Priority 0: UPC match. sku_upc gives each FGC its UPCs; a hit names the
+    -- Dealernet product outright.
     SELECT DISTINCT
-        x.BASE_SKU                                       AS SKU,
+        su.SKU,
         pu.PRODUCT_ID,
         0                                                AS year_priority
-    FROM TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM x
+    FROM sku_upc su
     JOIN dn_product_upc pu
-        ON REPLACE(TRIM(x.UPC), '-', '') = pu.upc
+        ON su.upc = pu.upc
+    WHERE su.upc <> ''
 
     UNION ALL
 
     -- Priorities 1-3: attribute mapping at year, year - 1, year - 2 (split-year
-    -- products, e.g. 23/24, are mapped as 2024 while the offers carry 2023).
+    -- products, e.g. 23/24, are mapped as 2024 while the trades carry 2023).
     SELECT DISTINCT
         m.SKU,
         a.PRODUCT_ID,
@@ -383,9 +412,9 @@ def inventory_sql(as_of: date | None = None) -> str:
 # in on-hand quantity cannot move the line.
 #
 # The SKU's Dealernet match is the one INVENTORY_SQL chose: dn_prices_deduped
-# picks one PRODUCT_ID per SKU, and its case offers are bucketed by ET month.
+# picks one PRODUCT_ID per SKU, and its case trades are bucketed by ET month.
 # That makes each month an exact slice of the row's all-time DN Price / Case.
-# A month with no case offers produces no row. The loader keeps that month as a
+# A month with no case trades produces no row. The loader keeps that month as a
 # gap, never a zero.
 #
 # {window_start} / {window_end} are ISO dates rendered from datetime.date only
@@ -456,9 +485,9 @@ def dn_price_history_sql(as_of: date | None = None) -> str:
 
 
 # ── Drill-down price history (the SKU Snapshot's in-depth chart) ──────────────
-# The SAME measure as DN_PRICE_HISTORY_SQL - monthly average Dealernet CASE offer
+# The SAME measure as DN_PRICE_HISTORY_SQL - monthly average Dealernet CASE trade
 # price - but for ONE Dealernet product and over a much deeper window, and it keeps
-# the offer count per month, which the sparkline loader throws away.
+# the trade count per month, which the sparkline loader throws away.
 #
 # Deliberately NOT built on _DN_CTES. INVENTORY_SQL now carries dn_product_id (the
 # product dn_prices_deduped picked for the row), so this is a single-table scan on
@@ -486,7 +515,7 @@ GROUP BY 1
 ORDER BY 1
 """
 
-# Three years. The feed is sparse - the median SKU has offers in only 3 of any 12
+# Three years. The feed is sparse - the median SKU has trades in only 3 of any 12
 # months - so a 12-month window leaves most SKUs with too few points to read as a
 # series. 36 months is what turns those into a line; monthly stays the grain because
 # weekly would be emptier still.

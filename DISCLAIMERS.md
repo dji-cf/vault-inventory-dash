@@ -5,7 +5,9 @@ collapsed "About these numbers" note under the KPI cards.
 
 - **Inventory Valuation** = Oracle unit cost per case × on-hand cases (book value).
 - **DN Price / Case** (table) = 80% of the Dealernet (DN) all-time average case
-  offer price. The full 100% price is in the SKU Snapshot and the export.
+  trade price. Dealernet's offer history is completed trades only: For Sale /
+  Wanted says which side's listing a trade came from, and no open asks or bids
+  are used. The full 100% price is in the SKU Snapshot and the export.
 - **Wholesale Value** = 80% of the DN price × on-hand cases. It is the headline:
   the KPI card, the table column and its footer all use it. Unpriced SKUs are
   excluded, not counted as zero.

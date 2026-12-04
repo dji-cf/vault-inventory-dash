@@ -358,8 +358,8 @@ _CHROME_CSS = """
   font-family: 'Inter', sans-serif; font-size: 9.5px; fill: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-/* Offer counts: deliberately gray and subordinate, so blue and green keep meaning
-   only cost and price. A one-offer month still gets a visible stub (see the
+/* Trade counts: deliberately gray and subordinate, so blue and green keep meaning
+   only cost and price. A one-trade month still gets a visible stub (see the
    builder's minimum bar height). */
 .fct svg.pchart .pc-vol { fill: var(--muted); opacity: .35; }
 /* Cost is BLUE and price-side is GREEN, matching _mix_bar's encoding, which has
@@ -388,8 +388,8 @@ _CHROME_CSS = """
   fill: none; stroke: var(--accent2); stroke-width: 1.25; stroke-dasharray: 3 3; opacity: .7;
 }
 .fct svg.pchart .pc-ws-pt { fill: var(--accent2); }
-/* A month backed by a single offer is drawn hollow. 35% of priced months are
-   single-offer, so this is the chart's most load-bearing honesty signal. */
+/* A month backed by a single trade is drawn hollow. 35% of priced months are
+   single-trade, so this is the chart's most load-bearing honesty signal. */
 .fct svg.pchart .pc-thin { fill: var(--surface); stroke: var(--accent2); stroke-width: 1.5; }
 .fct svg.pchart .pc-end {
   font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 700;
@@ -1347,7 +1347,7 @@ def _price_sparkline(trend) -> str:
            f"{months[i1]:%b %y} {_money0(last)}")
     if first > 0:
         tip += f" ({(last - first) / first * 100:+.0f}%)"
-    tip += f" · {len(pts)} of {n} months with offers"
+    tip += f" · {len(pts)} of {n} months with trades"
     tip = escape(tip)
     lx, ly = xy(i1, last)
     return (f'<svg class="spark {trend_cls}" width="{w}" height="{h}" '
@@ -1363,12 +1363,12 @@ def _price_sparkline(trend) -> str:
 # ══════════════════════════════════════════════════════════════════════════════
 # The big sibling of _price_sparkline: same gap/run logic (both call _runs), same
 # <title>-only hover, but a real axis, two price bases, a cost reference line and
-# an offer-count strip. It is PAGE-LEVEL html (see render(raw=True)), not a
+# a trade-count strip. It is PAGE-LEVEL html (see render(raw=True)), not a
 # component, so the SVG must stay free of newlines and all hover is native <title>.
 _PC = {
     "w": 960, "pad_l": 58, "pad_r": 16,
     "top": 14, "bot": 152,            # price plot band
-    "vol_top": 168, "vol_bot": 200,   # offer-count strip
+    "vol_top": 168, "vol_bot": 200,   # trade-count strip
     "xlbl": 218, "h": 232,
 }
 
@@ -1445,7 +1445,7 @@ def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
     span0 = hi - lo
 
     # The cost line joins the y domain only while the PRICE band stays readable.
-    # Oracle cost can be a tiny fraction of a secondary-market offer price (see
+    # Oracle cost can be a tiny fraction of a secondary-market trade price (see
     # MARGIN_CAVEAT.md on the ~12.8x blended markup), and stretching the axis to
     # reach it would flatten the price line into a horizontal smear - losing the
     # movement the chart exists to show. The test is therefore "would the price
@@ -1481,8 +1481,8 @@ def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
         parts.append(f'<text class="pc-axis-lbl" x="{g["pad_l"] - 8:.0f}" '
                      f'y="{y + 3:.1f}" text-anchor="end">{escape(_money0(tv))}</text>')
 
-    # Offer-count strip. Scaled to the window's own peak, with a floor so a
-    # single-offer month is a visible stub rather than nothing.
+    # Trade-count strip. Scaled to the window's own peak, with a floor so a
+    # single-trade month is a visible stub rather than nothing.
     max_n = max(counts) if counts else 0
     if max_n > 0:
         bar_w = max(2.0, min(14.0, plot_w / max(n, 1) * 0.5))
@@ -1498,7 +1498,7 @@ def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
                      f'y="{g["vol_bot"]:.0f}" text-anchor="end">'
                      f'{tx.fmtq(max_n)}</text>')
         parts.append(f'<text class="pc-axis-lbl" x="{g["pad_l"] - 8:.0f}" '
-                     f'y="{g["vol_top"] + 8:.0f}" text-anchor="end">offers</text>')
+                     f'y="{g["vol_top"] + 8:.0f}" text-anchor="end">trades</text>')
 
     # Cost reference line.
     if cost is not None:
@@ -1513,7 +1513,7 @@ def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
     parts += _series_marks(pts_raw, xy, "pc-raw")
     parts += _series_marks(pts_ws, xy, "pc-ws")
 
-    # Per-point markers on the primary series; hollow where one offer backs it.
+    # Per-point markers on the primary series; hollow where one trade backs it.
     for i, v in pts_ws:
         thin = counts[i] == 1
         cls = "pc-thin" if thin else "pc-ws-pt"
@@ -1540,10 +1540,10 @@ def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
     for i in range(n):
         v = prices[i]
         if v is None or pd.isna(v):
-            tip = f"{months[i]:%b %Y} - no case offers"
+            tip = f"{months[i]:%b %Y} - no case trades"
         else:
             tip = (f"{months[i]:%b %Y} - {tx.fmtq(counts[i])} "
-                   f"offer{'' if counts[i] == 1 else 's'} - wholesale "
+                   f"trade{'' if counts[i] == 1 else 's'} - wholesale "
                    f"{_money0(float(v) * tx.WHOLESALE_FACTOR)} - DN avg "
                    f"{_money0(float(v))}")
         parts.append(f'<rect class="pc-hit" x="{x_of(i) - slot / 2:.1f}" '
@@ -1560,7 +1560,7 @@ def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
 
     aria = (f"Dealernet wholesale case price, {months[i0]:%b %Y} {_money0(f0)} to "
             f"{months[i1]:%b %Y} {_money0(l1)}, "
-            f"{len(pts_ws)} of {n} months with offers")
+            f"{len(pts_ws)} of {n} months with trades")
     return (f'<svg class="pchart" viewBox="0 0 {g["w"]} {g["h"]}" role="img" '
             f'aria-label="{escape(aria)}"><title>{escape(aria)}</title>'
             + "".join(parts) + "</svg>")
@@ -1571,7 +1571,7 @@ def _pc_legend() -> str:
         ('dot-line', f"Wholesale ({int(tx.WHOLESALE_FACTOR * 100)}%)"),
         ('dot-raw', "DN avg (100%)"),
         ('dot-cost', "Unit cost / case"),
-        ('dot-vol', "Offers per month"),
+        ('dot-vol', "Trades per month"),
     )
     return ('<div class="legend" title="' + escape(TIP_PRICE_HISTORY) + '">'
             + "".join(f'<div class="legend-item"><div class="legend-dot {c}"></div>'
@@ -1589,11 +1589,11 @@ def detail_chart_html(hist, *, unit_cost, as_of=None, error=None,
     """
     def head(window: int) -> str:
         # The window is the one actually DRAWN, which is not the query depth: the
-        # loader trims leading months with no offers. A title reading "36 months"
+        # loader trims leading months with no trades. A title reading "36 months"
         # above a 12-month axis is the kind of small lie that costs a reader trust
         # in every other number on the panel.
         return ('<div class="detail-chart">'
-                '<div class="detail-chart-title">Dealernet case <b>offer</b> price'
+                '<div class="detail-chart-title">Dealernet case <b>trade</b> price'
                 f' &#183; last {window} months'
                 f'<span class="info-tip" title="{escape(TIP_PRICE_HISTORY)}">'
                 '&#9432;</span></div>')
@@ -1607,15 +1607,15 @@ def detail_chart_html(hist, *, unit_cost, as_of=None, error=None,
                      "Hit ↻ Refresh to retry.")
     if not mapped:
         return shell("No Dealernet product is mapped to this SKU, so it has no "
-                     "offer history.")
+                     "trade history.")
     if not hist or not hist[0]:
-        return shell(f"No Dealernet case offers in the last "
+        return shell(f"No Dealernet case trades in the last "
                      f"{queries.DETAIL_MONTHS} months.")
 
     months, prices, counts = hist
     svg = _price_history_svg(months, prices, counts, unit_cost=unit_cost)
     if not svg:
-        return shell(f"No Dealernet case offers in the last "
+        return shell(f"No Dealernet case trades in the last "
                      f"{queries.DETAIL_MONTHS} months.")
 
     priced = [i for i, v in enumerate(prices) if v is not None and not pd.isna(v)]
@@ -1623,16 +1623,16 @@ def detail_chart_html(hist, *, unit_cost, as_of=None, error=None,
 
     notes = []
     if len(priced) == 1:
-        notes.append(f"<em>1 month with offers</em> in this window &#8212; a point, "
+        notes.append(f"<em>1 month with trades</em> in this window &#8212; a point, "
                      f"not a trend.")
     else:
         notes.append(f"<em>{len(priced)} of {len(months)} months</em> carry case "
-                     f"offers.")
+                     f"trades.")
     if thin:
         notes.append(f"<em>{thin} of {len(priced)}</em> priced months rest on a "
-                     f"single offer, drawn as a hollow point.")
+                     f"single trade, drawn as a hollow point.")
     notes.append("The panel's DN Price / Case is the <em>all-time</em> average over "
-                 "every case offer, so it will not equal this line's last point.")
+                 "every case trade, so it will not equal this line's last point.")
     notes.append("Unit cost is the snapshot's per-case cost &#8212; a flat reference, "
                  "not a cost history.")
     notes.append(f"Window ends with the As-of month ({as_of:%b %Y})."
@@ -1697,8 +1697,10 @@ TIP_AGING = (
     "no street date recorded."
 )
 TIP_DN_SOURCE = (
-    "Average Dealernet case offer price (asks and bids) over all time, for the Dealernet "
-    "product matched to the SKU by UPC, else by the Dealernet SKU mapping on category, "
+    "Average Dealernet case price over every completed trade in Dealernet's offer "
+    "history, all time. Each trade is tagged For Sale or Wanted by which side's listing "
+    "it came from; both are included, and no open asks or bids are used. The Dealernet "
+    "product is matched to the SKU by UPC, else by the Dealernet SKU mapping on category, "
     "subcategory, box type and year (exact year, else year-1, else year-2)."
 )
 TIP_DN_PRICE = (
@@ -1707,18 +1709,19 @@ TIP_DN_PRICE = (
     "and the export. " + TIP_DN_SOURCE
 )
 TIP_PRICE_TREND = (
-    "Monthly average Dealernet case offer price over the trailing 12 months, ending at the "
+    "Monthly average Dealernet case trade price over the trailing 12 months, ending at the "
     "As Of month. Green = up and red = down, comparing the first and last months with "
-    "offers. Dotted segments = months with no Dealernet case offers. Per-case price, so changes in "
+    "trades. Dotted segments = months with no Dealernet case trades. Per-case price, so changes in "
     "on-hand quantity do not affect it."
 )
 TIP_PRICE_HISTORY = (
-    "Monthly average Dealernet case OFFER price for the Dealernet product matched to "
-    "this SKU. Asks (For Sale) and bids (Wanted) together, averaged per month - these "
-    "are offers, not settled sales. The green line is the wholesale (80%) basis every "
-    "headline figure on this dashboard uses; the gray line is the raw 100% average. "
-    "Dotted segments are months with no case offers, never a price of zero. Per-case "
-    "price, so changes in on-hand quantity do not affect it."
+    "Monthly average Dealernet case TRADE price for the Dealernet product matched to "
+    "this SKU: completed trades from Dealernet's offer history, averaged per month. "
+    "For Sale / Wanted only says which side's listing a trade came from, and both are "
+    "included; open asks and bids are not part of this price. The green line is the "
+    "wholesale (80%) basis every headline figure on this dashboard uses; the gray line "
+    "is the raw 100% average. Dotted segments are months with no case trades, never a "
+    "price of zero. Per-case price, so changes in on-hand quantity do not affect it."
 )
 TIP_INV_VALUE = (
     "Inventory Valuation: Oracle book value, i.e. what the vault cost (on-hand cases x "
@@ -1806,7 +1809,7 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
     """The 15-column banded product table.
 
     Columns dropped from the table (Dealernet Name, Street Date, Brand, Pack
-    Config, Price Source, DN Listings, DN Latest) are still in the SKU Snapshot
+    Config, Price Source, DN Trades, DN Latest) are still in the SKU Snapshot
     and the export.
 
     Rows carry ``data-key`` (the item number) and header cells carry
@@ -1873,7 +1876,7 @@ def detail_panel_html(row, *, hist=None, hist_error=None, as_of=None) -> str:
     """Inline drill-down panel for one SKU.
 
     Carries every field the table dropped (Dealernet Name, Street Date, Brand,
-    Pack Config, mapping, listings, DN Latest) plus both price bases: DN Price
+    Pack Config, mapping, trades, DN Latest) plus both price bases: DN Price
     and Market Value at 100%, next to their 80% (wholesale) counterparts, and
     below them the price-history chart.
 
@@ -1933,7 +1936,7 @@ def detail_panel_html(row, *, hist=None, hist_error=None, as_of=None) -> str:
         + cell("Margin %", _signed(row["margin_pct"], tx.fmt_pct))
         + cell("Potential Profit", _signed(row["total_potential_profit"], tx.fmt))
         + cell("Markup Multiple", tx.fmt_mult(row["markup_multiple"]))
-        + cell("DN Listings", listings)
+        + cell("DN Trades", listings)
         + cell("DN Latest", date_or_null("dn_latest_date"))
         + "</div>"
         + detail_chart_html(hist, unit_cost=row.get("unit_cost_per_case"),

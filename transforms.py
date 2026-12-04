@@ -520,7 +520,7 @@ _EXPORT_COLS = [
     ("margin_dollars_per_case", "Margin $ / Case"),
     ("markup_multiple", "Markup Multiple"),
     ("price_source", "Price Source"),
-    ("dn_listing_count", "DN Listings"),
+    ("dn_listing_count", "DN Trades"),
     ("dn_latest_date", "DN Latest"),
     ("year_match_type", "Year Match Type"),
 ]
