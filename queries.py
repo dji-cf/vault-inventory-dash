@@ -41,13 +41,14 @@ Shape notes that the rest of the app depends on:
   '(split year)' / '(single year)' category qualifiers are stripped for the
   attribute join. ``year_priority`` records which tier won (0 = UPC).
 * Two value measures, on purpose: ``market_value`` is the GROSS
-  ``dn_price x qty`` and is what the Current Market Value and Unrealized Gross
-  Margin KPIs read; ``wholesale_value`` applies a 0.8 wholesale factor and is
-  what the table's WHOLESALE VALUE column and its footer read, along with the
-  profit/margin/markup columns derived from it. The KPIs report the market at
-  face value while the table reports what a wholesale sale would realize, so
-  keep the two bases separate. ``dealernet_price_per_case`` stays the raw
-  average.
+  ``dn_price x qty`` (100%) and is shown only in the SKU Snapshot as "Market
+  Value (100%)"; ``wholesale_value`` applies a 0.8 wholesale factor and is the
+  headline: the Wholesale Value KPI, the table's WHOLESALE VALUE column and its
+  footer, the Unrealized Gross Margin KPI and the profit/margin/markup columns
+  all read it. ``dealernet_price_per_case`` stays the raw (100%) average and
+  ``dn_price_80_per_case`` is the same price x 0.8, which is what the table's
+  DN Price / Case column shows. Every 0.8 here mirrors
+  ``transforms.WHOLESALE_FACTOR``; change them together.
 """
 from __future__ import annotations
 
@@ -300,10 +301,11 @@ SELECT
         ELSE NULL
     END                                                         AS year_match_type,
 
-    -- Gross Dealernet basis, un-rounded: the Current Market Value KPI is
-    -- Sum(dn_price * quantity_cases). The 0.8 wholesale discount below belongs
-    -- to the WHOLESALE VALUE column (and the profit/margin columns) only; the
-    -- KPI stays gross by rule, so do not "unify" the two.
+    -- Wholesale basis: 80% of the Dealernet price (the table's DN Price / Case).
+    ROUND(dp.case_price * 0.8, 2)                               AS dn_price_80_per_case,
+
+    -- Gross Dealernet basis (100%), un-rounded: shown only in the SKU Snapshot
+    -- as Market Value (100%). Every KPI and table value uses the 0.8 basis below.
     v.quantity_cases * dp.case_price                            AS market_value,
 
     ROUND(v.quantity_cases * dp.case_price * 0.8, 2)            AS wholesale_value,

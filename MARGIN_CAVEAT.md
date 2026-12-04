@@ -1,7 +1,7 @@
 # Margin caveat: blended markup looks too high
 
 This note used to appear as a caption under the KPI cards whenever the blended markup
-(Current Market Value ÷ Oracle cost) was 5× or higher. It was taken out of the
+(then Current Market Value ÷ Oracle cost) was 5× or higher. It was taken out of the
 dashboard and moved here.
 
 ## What the dashboard showed
@@ -18,8 +18,9 @@ note was written.
 
 ## Evidence
 
-- About **$65.5M** Current Market Value against **$4.37M** Oracle cost gives a
-  blended markup of roughly 16×.
+- About **$65.5M** gross (100%) market value against **$4.37M** Oracle cost gave a
+  blended markup of roughly 16× when this note was written. The card has used the
+  80% wholesale basis since 2026-12-04, so the same data now reads about 12.8×.
 - The skew concentrates in the premium box types `Sapphire` and `Delight`, which
   show markups of 40–99×.
 - Worst case observed: **2025/26 NBA Bowman Sapphire**, $266 Oracle cost against a
@@ -29,8 +30,9 @@ note was written.
 
 ## How to read the numbers
 
-Until the mismatch is fixed, treat **Current Market Value** and **Unrealized Gross
-Margin** as upper bounds. To find the outliers, sort the export by *Markup
+Until the mismatch is fixed, treat **Wholesale Value** and **Unrealized Gross
+Margin** as upper bounds. The 80% basis lowers both by a fifth but does not fix the
+per-box / per-case mismatch, which is a far larger factor. To find the outliers, sort the export by *Markup
 Multiple*.
 
 The economics are questionable, but the fix belongs upstream in Oracle, not in

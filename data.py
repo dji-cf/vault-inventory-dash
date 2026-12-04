@@ -125,6 +125,7 @@ _NUMERIC_COLS = (
     "unit_cost_per_case",
     "inventory_value",
     "dealernet_price_per_case",
+    "dn_price_80_per_case",
     "dn_listing_count",
     "year_priority",
     "market_value",

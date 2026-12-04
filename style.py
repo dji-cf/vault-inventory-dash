@@ -896,7 +896,7 @@ def stat_cards_html(c: dict) -> str:
     """The six KPI cards, in card order.
 
     The margin card's markup chip is the like-for-like multiple over priced SKUs;
-    the margin figure itself nets priced market value against ALL valuation, so
+    the margin figure itself nets priced wholesale value against ALL valuation, so
     the two deliberately do not reconcile. See ``transforms.stat_cards``.
     """
     def card(cls: str, label: str, value: str, sub: str, color: str | None = None,
@@ -926,9 +926,9 @@ def stat_cards_html(c: dict) -> str:
                f'{tx.fmtq(c["cases"])} cases on hand')
         + card("stat-card-total", "Inventory Valuation", tx.fmt_abbr(c["inv_val"]),
                "Oracle basis", "var(--gold)", tip=TIP_INV_VALUE)
-        + card("stat-card-market", "&#9670; Current Market Value", tx.fmt_abbr(c["mkt_val"]),
-               f'Dealernet basis &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)",
-               tip=TIP_MARKET_VALUE)
+        + card("stat-card-market", "&#9670; Wholesale Value", tx.fmt_abbr(c["ws_val"]),
+               f'80% of Dealernet &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)",
+               tip=TIP_WHOLESALE)
         + card("stat-card-margin", "&#9670; Unrealized Gross Margin", tx.fmt_abbr(c["margin"]),
                f"Pre-royalty &middot; vs. Oracle basis {markup_chip}",
                "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)")
@@ -1172,7 +1172,7 @@ def _mix_bar(row) -> str:
     if price is None or pd.isna(price) or float(price) <= 0:
         return ('<div class="mix-bar-wrap"><span class="mix-bar-seg" '
                 'style="background:#d7dee9;width:100%"></span></div>')
-    wholesale = float(price) * 0.8
+    wholesale = float(price) * tx.WHOLESALE_FACTOR
     cost = float(row["unit_cost_per_case"] or 0.0)
     cost_pct = 100.0 if wholesale <= 0 else max(0.0, min(100.0, cost / wholesale * 100.0))
     return (
@@ -1318,10 +1318,15 @@ TIP_AGING = (
     "(up to 91 days), 3-6 (182), 6-12 (365), 12-24 (730), 24+ beyond that. Unknown = "
     "no street date recorded."
 )
-TIP_DN_PRICE = (
+TIP_DN_SOURCE = (
     "Average Dealernet case offer price (asks and bids) over all time, for the Dealernet "
     "product matched to the SKU by UPC, else by the Dealernet SKU mapping on category, "
     "subcategory, box type and year (exact year, else year-1, else year-2)."
+)
+TIP_DN_PRICE = (
+    "DN Price / Case at 80%: the Dealernet average case price x 0.8 wholesale factor, "
+    "the price behind Wholesale Value. The full (100%) price is in the SKU Snapshot "
+    "and the export. " + TIP_DN_SOURCE
 )
 TIP_PRICE_TREND = (
     "Monthly average Dealernet case offer price over the trailing 12 months, ending at the "
@@ -1331,15 +1336,13 @@ TIP_PRICE_TREND = (
 )
 TIP_INV_VALUE = (
     "Inventory Valuation: Oracle book value, i.e. what the vault cost (on-hand cases x "
-    "Oracle unit cost). Differs from market value, which is what it would sell for."
-)
-TIP_MARKET_VALUE = (
-    "Current Market Value: on-hand cases x Dealernet case price, gross (no wholesale "
-    "discount). Covers priced SKUs only. " + TIP_DN_PRICE
+    "Oracle unit cost). Differs from Wholesale Value, which is what it would sell for."
 )
 TIP_WHOLESALE = (
-    "Wholesale Value: on-hand cases x Dealernet case price x 0.8 wholesale factor. "
-    "The margin columns are measured against this, not against gross market value."
+    "Wholesale Value: on-hand cases x Dealernet case price x 0.8 wholesale factor "
+    "(i.e. cases x DN Price / Case). Covers priced SKUs only. The margin figures are "
+    "measured against this. The gross 100% Market Value is in the SKU Snapshot. "
+    + TIP_DN_SOURCE
 )
 TIP_AS_OF = (
     "Month-end snapshot of Oracle inventory (quantity, cost, street date). "
@@ -1365,7 +1368,6 @@ GROUPS = [
         _col("price_trend", "Price Trend (12 Mo)", "td-spark", "none",
              lambda r: _price_sparkline(r.get("price_trend")),
              tip=TIP_PRICE_TREND, sortable=False),
-        _col("dealernet_name", "Dealernet Name", "td-left", "text", _text_cell("dealernet_name")),
         _col("box_type", "Box Type", "td-left", "text", _text_cell("box_type")),
         _col("item_number", "Item Number", "td-left td-code", "text", _text_cell("item_number")),
         _col("uom", "UOM", "td-left td-muted", "text", _text_cell("uom"), tip=TIP_UOM),
@@ -1374,25 +1376,17 @@ GROUPS = [
     ("&#9670; Inventory", "th-inventory", [
         _col("quantity_cases", "Qty (Cases)", "", "num",
              _num_cell("quantity_cases", tx.fmtq_cases), _sum_total("quantity_cases", tx.fmtq)),
-        _col("street_date", "Street Date", "td-muted", "num", _date_cell("street_date"),
-             tip=AGING_SOURCE_NOTE),
         _col("aging_bucket", "Aging Bucket", "td-left", "text",
              lambda r: _aging_chip(r["aging_bucket"]), tip=TIP_AGING),
-        _col("brand", "Brand", "td-left td-muted", "text", _text_cell("brand")),
         _col("inventory_value", "Inventory Value", "td-total", "num",
              _num_cell("inventory_value", tx.fmt), _sum_total("inventory_value", tx.fmt),
              tip=TIP_INV_VALUE),
     ]),
-    ("&#9670; Pack Config", "th-pack", [
-        _col("boxes_per_case", "Boxes / Case", "td-muted", "num", _num_cell("boxes_per_case", tx.fmt_int)),
-        _col("packs_per_box", "Packs / Box", "td-muted", "num", _num_cell("packs_per_box", tx.fmt_int)),
-        _col("cards_per_pack", "Cards / Pack", "td-muted", "num", _num_cell("cards_per_pack", tx.fmt_int)),
-    ]),
     ("&#9670; Pricing", "th-pricing", [
         _col("unit_cost_per_case", "Unit Cost / Case", "", "num",
              _num_cell("unit_cost_per_case", tx.fmt)),
-        _col("dealernet_price_per_case", "DN Price / Case", "", "num",
-             _num_cell("dealernet_price_per_case", tx.fmt), tip=TIP_DN_PRICE),
+        _col("dn_price_80_per_case", "DN Price / Case", "", "num",
+             _num_cell("dn_price_80_per_case", tx.fmt), tip=TIP_DN_PRICE),
         _col("wholesale_value", "Wholesale Value", "", "num",
              _num_cell("wholesale_value", tx.fmt), _sum_total("wholesale_value", tx.fmt),
              tip=TIP_WHOLESALE),
@@ -1407,13 +1401,6 @@ GROUPS = [
              _sum_total("total_potential_profit", tx.fmt)),
         _col("margin_dollars_per_case", "Margin $ / Case", "", "num",
              lambda r: _signed(r["margin_dollars_per_case"], tx.fmt)),
-    ]),
-    ("&#9670; Dealernet Match", "th-dealernet", [
-        _col("price_source", "Price Source", "td-left", "text", _price_source_pill),
-        _col("dn_listing_count", "DN Listings", "td-muted", "num",
-             lambda r: tx.fmtq(r["dn_listing_count"]) if r["dn_listing_count"] else _null_cell(),
-             _sum_total("dn_listing_count", tx.fmtq)),
-        _col("dn_latest_date", "DN Latest", "td-muted", "num", _date_cell("dn_latest_date")),
     ]),
 ]
 
@@ -1430,7 +1417,11 @@ def _td_attr(col: dict) -> str:
 
 def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
                        sort_col: str, sort_asc: bool) -> str:
-    """The 22-column banded product table.
+    """The 15-column banded product table.
+
+    Columns dropped from the table (Dealernet Name, Street Date, Brand, Pack
+    Config, Price Source, DN Listings, DN Latest) are still in the SKU Snapshot
+    and the export.
 
     Rows carry ``data-key`` (the item number) and header cells carry
     ``data-sort`` (the column key); ``interactive.table`` binds click listeners to
@@ -1493,7 +1484,11 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
 
 
 def detail_panel_html(row) -> str:
-    """Inline drill-down panel for one SKU — 12 cells, the template's set.
+    """Inline drill-down panel for one SKU.
+
+    Carries every field the table dropped (Dealernet Name, Street Date, Brand,
+    Pack Config, mapping, listings, DN Latest) plus both price bases: DN Price
+    and Market Value at 100%, next to their 80% (wholesale) counterparts.
 
     An expanding panel rather than an overlay modal, matching the template (which
     has no true modals either).
@@ -1507,10 +1502,18 @@ def detail_panel_html(row) -> str:
     dn_cell = escape(str(dn_name)) if dn_name and not pd.isna(dn_name) else _null_cell()
     pack = " × ".join(tx.fmt_int(row[k]) for k in
                       ("boxes_per_case", "packs_per_box", "cards_per_pack"))
-    listings = (
-        f'{tx.fmtq(row["dn_listing_count"])} &middot; {tx.fmt_date(row["dn_latest_date"])}'
-        if row["dn_listing_count"] else _null_cell()
-    )
+    listings = tx.fmtq(row["dn_listing_count"]) if row["dn_listing_count"] else _null_cell()
+
+    def money(key: str) -> str:
+        v = row.get(key)
+        return _null_cell() if v is None or pd.isna(v) else tx.fmt(v)
+
+    def date_or_null(key: str) -> str:
+        v = row.get(key)
+        return _null_cell() if v is None or pd.isna(v) else tx.fmt_date(v)
+
+    brand = row.get("brand")
+    brand_cell = escape(str(brand)) if brand and not pd.isna(brand) else _null_cell()
     return (
         '<div class="detail-panel">'
         '<div class="detail-panel-header">'
@@ -1522,15 +1525,20 @@ def detail_panel_html(row) -> str:
         + cell("Dealernet Name", dn_cell)
         + cell("Mapping Status", _price_source_pill(row))
         + cell("Aging Bucket", _aging_chip(row["aging_bucket"]))
-        + cell("Street Date", tx.fmt_date(row["street_date"]))
+        + cell("Street Date", date_or_null("street_date"))
+        + cell("Brand", brand_cell)
         + cell("UOM", escape(str(row.get("uom") or "")) or _null_cell())
         + cell("Qty (Cases)", tx.fmtq_cases(row["quantity_cases"]))
         + cell("Pack Config", pack)
         + cell("Inventory Value", tx.fmt(row["inventory_value"]), "var(--gold)")
-        + cell("Wholesale Value", tx.fmt(row["wholesale_value"]), "var(--accent2)")
+        + cell("DN Price / Case (100%)", money("dealernet_price_per_case"))
+        + cell("DN Price / Case (80%)", money("dn_price_80_per_case"))
+        + cell("Market Value (100%)", money("market_value"))
+        + cell("Wholesale Value (80%)", money("wholesale_value"), "var(--accent2)")
         + cell("Margin %", _signed(row["margin_pct"], tx.fmt_pct))
         + cell("Potential Profit", _signed(row["total_potential_profit"], tx.fmt))
         + cell("Markup Multiple", tx.fmt_mult(row["markup_multiple"]))
         + cell("DN Listings", listings)
+        + cell("DN Latest", date_or_null("dn_latest_date"))
         + "</div></div>"
     )

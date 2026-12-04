@@ -15,11 +15,11 @@ HTML disagree on how something looks, the HTML is right.
 | Section | Content |
 |---|---|
 | Header | Live-snapshot label, data-pull freshness, SKU / brand / total-value facts, mapping split |
-| KPI cards | Products, SKUs, Cases, Inventory Valuation, Current Market Value, Unrealized Gross Margin |
+| KPI cards | Products, SKUs, Cases, Inventory Valuation, Wholesale Value (80%), Unrealized Gross Margin |
 | Aging composition | Two donuts — cases and inventory value, by aging bucket |
 | Inventory by brand | Two sorted bar charts — cases and inventory value, by brand bucket |
-| Product detail | 22 columns in 7 banded groups, sortable, with a footer total row |
-| Drill-down | Click any row for a 12-field panel |
+| Product detail | 15 columns: the product name plus 4 banded groups (Identity, Inventory, Pricing, Margin), sortable, with a footer total row |
+| Drill-down | Click any row for the SKU Snapshot: every field the table drops (Dealernet name, street date, brand, pack config, mapping, listings, DN Latest) plus DN Price and Market Value at both 100% and 80% |
 
 Filters: a mapping toggle (ALL / MAPPED / NO PRICE), free-text search over
 product name and item number, and five dropdowns (brand bucket, aging bucket,
@@ -64,18 +64,20 @@ The lowest tier wins, then the product with the most listings.
 `year_match_type` surfaces the tier in the export. The Price Trend sparkline
 buckets the same product's case offers by ET month.
 
-**The 0.8 wholesale factor, and where it does *not* apply.** There are two value
-measures, by rule:
+**The 0.8 wholesale factor.** Every value the dashboard headlines is on the
+wholesale (80%) basis. The factor is `transforms.WHOLESALE_FACTOR`, mirrored by
+the `0.8` literals in `queries.INVENTORY_SQL`; change them together.
 
-- `market_value = quantity × dn_case_price` — **gross**, un-rounded. Feeds the
-  *Current Market Value* and *Unrealized Gross Margin* KPI cards.
-- `wholesale_value = quantity × dn_case_price × 0.8` — feeds the table's
-  `WHOLESALE VALUE` column and its footer, plus every per-row margin measure
-  (potential profit, margin $/case, markup multiple, margin %).
+- `dn_price_80_per_case = dn_case_price × 0.8` — the table's *DN Price / Case*.
+- `wholesale_value = quantity × dn_case_price × 0.8` — the *Wholesale Value* KPI
+  card, the table column and its footer, the *Unrealized Gross Margin* card and
+  every per-row margin measure (potential profit, margin $/case, markup
+  multiple, margin %).
+- `dealernet_price_per_case` (the raw average) and
+  `market_value = quantity × dn_case_price` (gross, un-rounded) are the 100%
+  figures. They appear only in the SKU Snapshot and the export.
 
-`dealernet_price_per_case` stays the raw average, so the table shows the market
-price, the wholesale-adjusted value and the margins off the latter. See caveat 5
-below before changing either basis.
+See caveat 5 below for the history.
 
 ## Known data caveats
 
@@ -92,12 +94,12 @@ tint negative bars red so a negative bucket stays visible; the donut ring is
 scaled by the positive total while its centre shows the true net.
 
 **2. The margin headline implies a ~15× blended markup, and that is suspect.**
-$79.0M market value against $5.35M Oracle cost (2026-11-23). The skew concentrates in premium
+$79.0M gross (100%) market value against $5.35M Oracle cost (2026-11-23); about 12× on the 80% wholesale basis the card now uses. The skew concentrates in premium
 box types — `Sapphire` and `Delight` — where the Oracle unit cost looks like a
 **per-box** figure measured against a **per-case** Dealernet price. Worst case
 observed: 2025/26 NBA Bowman Sapphire at $266/case Oracle cost vs a $27,241
 Dealernet case price, 82×. Until that unit mismatch is resolved upstream, treat
-*Current Market Value* and *Unrealized Gross Margin* as upper bounds. The app no
+*Wholesale Value* and *Unrealized Gross Margin* as upper bounds. The app no
 longer shows a caption for this; the full note is in `MARGIN_CAVEAT.md`.
 
 The economics are questionable, but the fix belongs upstream in Oracle, not here.
@@ -136,20 +138,20 @@ consequences to know:
   `TRB` (Top Rank Boxing) are opaque but they are not duplicates.
 
 **4. Two KPIs deliberately do not reconcile.** *Unrealized Gross Margin* nets the
-market value of **priced** SKUs against the valuation of **all** SKUs, so
+wholesale value of **priced** SKUs against the valuation of **all** SKUs, so
 unpriced inventory drags it down. The markup chip beside it uses priced rows for
 both numerator and denominator. That asymmetry is a deliberate app rule: the
 margin card stays conservative while price coverage is incomplete, and the chip
 stays a like-for-like multiple.
 
-**5. Two value bases, by rule.** The *Current Market Value* and
-*Unrealized Gross Margin* KPIs read `market_value`, the **gross**
-`dn_price × qty`. The table's `WHOLESALE VALUE` column — and the potential
-profit, margin $/case, markup multiple and margin % derived from it — read
-`wholesale_value`, which applies a **0.8** Dealernet wholesale discount. The
-KPIs report the market at face value; the table reports what a wholesale sale
-would realize. Sourcing the KPIs from the discounted column understates both by
-20% (it did, until 2026-09-15). Do not "unify" the two bases.
+**5. One value basis: wholesale (80%).** Until 2026-12-04 the KPI cards
+(*Current Market Value*, *Unrealized Gross Margin*) read the gross 100%
+`market_value` while the table read the 80% `wholesale_value`, and this caveat
+said not to unify them. On 2026-12-04 the business asked for a single basis: the
+KPI is now *Wholesale Value* (80%), the margin card nets the 80% figure, and the
+table's *DN Price / Case* is the 80% price. The 100% DN price and market value
+are kept in the SKU Snapshot (labelled "100%") and the export, so nothing is
+lost. Margin and the markup chip are about 20% lower than before as a result.
 
 **6. Unpriced SKUs.** 23 Live SKUs have no Dealernet price (2026-11-23). Six
 are 2023-24 UEFA / Champions League items whose mapped subcategories (e.g.
@@ -176,11 +178,11 @@ it in `2026-11-23_pre_offer_api/`.
 | Cases | 13,914.2 |
 | Inventory valuation | $5,346,491.27 |
 | Inventory valuation (priced only) | $5,097,698.68 |
-| Market value (gross, KPI basis) | $79,038,366.65 |
-| Wholesale value (×0.8, table column + footer) | $63,230,693.38 |
+| Market value (gross 100%, SKU Snapshot only) | $79,038,366.65 |
+| Wholesale value (×0.8, KPI card + table column + footer) | $63,230,693.38 |
 | Potential profit (footer) | $58,132,994.65 |
-| Unrealized gross margin | $73,691,875.37 |
-| Blended markup (priced) | 15.50× |
+| Unrealized gross margin (wholesale − all valuation) | $57,884,202.11 |
+| Blended markup (priced, wholesale basis) | 12.40× |
 | Mapping | 259 Mapped / 23 No Price |
 | Match tier | 233 UPC Match / 26 Exact Year / 0 Split Year |
 | Aging SKUs 0-3 / 3-6 / 6-12 / 12-24 / 24+ | 50 / 30 / 81 / 90 / 31 |
@@ -202,7 +204,7 @@ than hidden inside a matching grand total:
 | Brand bucket by inventory value | Baseball `2,086,122.11` · Basketball `1,320,913.01` · Football `792,989.40` · Entertainment `330,926.43` · Contact Sports `216,555.33` · Other `170,215.10` · Formula One `165,401.76` · Soccer `138,494.63` · NIL `98,288.73` · Tennis `26,584.78` |
 
 Row-level spot check — `FGC006461-CSE`: qty `379`, unit cost `290.4444634407`,
-inventory value `110,078.45`, DN price `5,104.06`, market value
+inventory value `110,078.45`, DN price `5,104.06` (80%: `4,083.25`), market value
 `1,934,438.35`, wholesale `1,547,550.68`, potential profit `1,437,472.23`,
 margin $/case `3,792.80`, markup `14.06`, margin % `0.9289`, `407` listings,
 `Exact Year`.
@@ -345,7 +347,7 @@ app dies on first import, so confirm the artifact list after adding a module.
 
 | HTML | Here | Why |
 |---|---|---|
-| `wholesale = dnPrice × qty` | `market_value` gross for the KPIs, `wholesale_value` `× 0.8` for the table column and margins | The mock predates the two-basis rule (caveat 5) |
+| `wholesale = dnPrice × qty` | `wholesale_value = dnPrice × qty × 0.8` everywhere; gross `market_value` only in the SKU Snapshot | The mock predates the 0.8 wholesale factor (caveat 5) |
 | `AS OF: Sep 2026` | `As Of` `Live Snapshot` + `Data Pulled` | No as-of dimension exists in the view |
 | Bebas Neue + Inter + DM Mono | **Inter only** | Bebas went in `53b8fcd`; DM Mono followed — as the micro-label face it read as a competing typeface beside the native widgets. `font-variant-numeric: tabular-nums` replaces its digit alignment |
 | ALL-CAPS labels, wide tracking | **Title Case**, tracking 0 | Requested directly. Every `text-transform: uppercase` is gone and the paired `letter-spacing` was zeroed with it — tracking existed to open up caps. Acronyms (SKUs, DN, CSV, UTC, NIL) and the Oracle brand codes stay upper |

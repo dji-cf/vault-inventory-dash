@@ -20,6 +20,11 @@ import math
 
 import pandas as pd
 
+# Dealernet wholesale discount. Mirrors the 0.8 literals in queries.INVENTORY_SQL
+# (dn_price_80_per_case, wholesale_value and the margin columns); change both
+# together, along with DISCLAIMERS.md.
+WHOLESALE_FACTOR = 0.8
+
 # ── null rendering ────────────────────────────────────────────────────────────
 # The template's em dash. Every formatter returns it for None/NaN so an unpriced
 # SKU reads as "no data" instead of "$0".
@@ -382,21 +387,23 @@ def stat_cards(df: pd.DataFrame) -> dict:
 
     Three subtleties, each a deliberate rule:
 
-    * The market figures read ``market_value`` (GROSS ``dn_price x qty``), not
-      ``wholesale_value``. The 0.8 Dealernet discount belongs to the WHOLESALE
-      VALUE table column and NOT to these KPIs; sourcing them from the
-      discounted column understates both by 20%. Do not "unify" the two bases.
-    * ``margin`` nets the market value of PRICED SKUs against the valuation of
+    * The value figures read ``wholesale_value`` (80% of the Dealernet price x
+      qty), the same basis as the table's Wholesale Value column and footer, so
+      the KPI ties to the footer. The gross 100% ``market_value`` appears only in
+      the SKU Snapshot.
+    * ``margin`` nets the wholesale value of PRICED SKUs against the valuation of
       ALL SKUs, so unpriced inventory drags it down. That is intended: the card
-      stays conservative when coverage is incomplete (see MARGIN_CAVEAT.md).
+      stays conservative when coverage is incomplete (see MARGIN_CAVEAT.md). It
+      therefore differs from the Potential Profit footer, which covers priced
+      SKUs only.
     * ``markup`` uses priced rows for BOTH numerator and denominator, so it is a
       like-for-like multiple and does not inherit that drag.
     """
     priced = df[df["dealernet_price_per_case"].notna()]
     inv_val = float(df["inventory_value"].sum())
-    mkt_val = float(df["market_value"].sum())
+    ws_val = float(df["wholesale_value"].sum())
     priced_inv = float(priced["inventory_value"].sum())
-    priced_mkt = float(priced["market_value"].sum())
+    priced_ws = float(priced["wholesale_value"].sum())
     cases = float(df["quantity_cases"].sum())
     return {
         "products": _dcount(df, "product_name"),
@@ -405,10 +412,10 @@ def stat_cards(df: pd.DataFrame) -> dict:
         "box_types": _dcount(df, "box_type"),
         "cases": cases,
         "inv_val": inv_val,
-        "mkt_val": mkt_val,
+        "ws_val": ws_val,
         "priced_skus": int(len(priced)),
-        "margin": mkt_val - inv_val,
-        "markup": (priced_mkt / priced_inv) if priced_inv else None,
+        "margin": ws_val - inv_val,
+        "markup": (priced_ws / priced_inv) if priced_inv else None,
     }
 
 
@@ -504,8 +511,9 @@ _EXPORT_COLS = [
     ("packs_per_box", "Packs / Box"),
     ("cards_per_pack", "Cards / Pack"),
     ("unit_cost_per_case", "Unit Cost / Case"),
-    ("dealernet_price_per_case", "DN Price / Case"),
-    ("market_value", "Market Value"),
+    ("dealernet_price_per_case", "DN Price / Case (100%)"),
+    ("dn_price_80_per_case", "DN Price / Case (80%)"),
+    ("market_value", "Market Value (100%)"),
     ("wholesale_value", "Wholesale Value"),
     ("margin_pct", "Margin %"),
     ("total_potential_profit", "Potential Profit"),

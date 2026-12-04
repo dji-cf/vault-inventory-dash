@@ -3,19 +3,24 @@
 How the dashboard's figures are built. This text used to appear in the dashboard's
 collapsed "About these numbers" note under the KPI cards.
 
-- **Cost** = Oracle standard manufacturing cost per case.
-- **Market Value** = unadjusted Dealernet (DN) average case sale × quantity.
-- **Wholesale Value** = 80% of the DN price × quantity; it is the headline figure
-  and the table's basis.
-- **Potential Profit** = Wholesale Value − Inventory Value over priced SKUs;
-  unpriced SKUs are excluded, not counted as zero.
-- The **markup chip** is Wholesale Value ÷ Inventory Value over the same priced
-  SKUs. Both are pre-royalty.
-- Display boxes (`-DB`) and packs (`-PCK`) are converted to case-equivalents and
-  valued at the Dealernet box price (÷ packs per box for packs).
-- A Dealernet price is **stale** when its last case sale is more than 90 days
-  before the data pull.
+- **Inventory Valuation** = Oracle unit cost per case × on-hand cases (book value).
+- **DN Price / Case** (table) = 80% of the Dealernet (DN) all-time average case
+  offer price. The full 100% price is in the SKU Snapshot and the export.
+- **Wholesale Value** = 80% of the DN price × on-hand cases. It is the headline:
+  the KPI card, the table column and its footer all use it. Unpriced SKUs are
+  excluded, not counted as zero.
+- **Market Value (100%)** = the unadjusted DN price × on-hand cases. It appears
+  only in the SKU Snapshot and the export.
+- **Potential Profit** = Wholesale Value − Inventory Value, per priced SKU; the
+  footer sums priced SKUs only.
+- **Unrealized Gross Margin** (KPI card) = Wholesale Value of priced SKUs −
+  Inventory Valuation of **all** SKUs, so unpriced stock pulls it down and it
+  will not match the Potential Profit footer. See `MARGIN_CAVEAT.md`.
+- The **markup chip** is Wholesale Value ÷ Inventory Value over priced SKUs only.
+  All figures are pre-royalty.
+- Display boxes (`-DB`) are converted to case-equivalents (boxes ÷ boxes per case)
+  and valued at the DN case price on the same basis.
 
-The 80% and the 90 days are `transforms.WHOLESALE_FACTOR` and `transforms.STALE_DAYS`;
-update this file if either changes. The evidence behind each point is in the README's
-"Known data caveats".
+The 80% is `transforms.WHOLESALE_FACTOR`, mirrored by the `0.8` literals in
+`queries.INVENTORY_SQL`; update this file if it changes. The evidence behind each
+point is in the README's "Known data caveats".
