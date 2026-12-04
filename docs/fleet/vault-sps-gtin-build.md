@@ -44,5 +44,5 @@ SELECT COUNT(*) FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY
 ```
 
 ## NOT CHECKED - needs Claude
-- POWER_ANALYST_ORACLE_PROD can read the DESA_SILVER table.
+- POWER_ANALYST_ORACLE_PROD can read the DESA_SILVER table. Yes.
 - After the merge and Maya's publish, on the LIVE screen: SKU count; Mapped / No Price counts; whether the 4 UPC-gap SKUs (FGC007315, FGC006054, FGC005711, FGC007321) are priced, Y/N; header sort works (Qty, Wholesale Value, Brand Bucket).

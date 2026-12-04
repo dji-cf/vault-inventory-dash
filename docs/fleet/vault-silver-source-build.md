@@ -22,6 +22,9 @@ Base: adec9e9 (LIVE). Not deployed. Only queries.py, README.md and this doc chan
 and `docs/fleet/vault-sps-gtin-build.md` (a historical report).
 
 ## VERIFY: NOT DONE
+
+> The app role, `POWER_ANALYST_ORACLE_PROD`, has access; only the fleet role does not.
+
 The fleet role `SVC_ORACLE_CORTEX_CODE_ROLE` has no access to `TOPPS_DATA_PROD.STAGING`.
 That schema holds STG_SPS__SUPPLIER_ITEM, the source for UPC tier 0. The error was:
 "Schema 'TOPPS_DATA_PROD.STAGING' does not exist or not authorized". Because of this, the app's
