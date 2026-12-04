@@ -2,8 +2,9 @@
 
 A Streamlit port of ``vault_inventory_dashboard.html``, in the template's own
 order: header → KPI cards → context echo → filters → aging composition →
-inventory by brand → product detail → row drill-down. The four charts are
-click-to-filter: a slice, legend row or bar sets (or clears) its dropdown.
+inventory & market value by brand → product detail → row drill-down. The four
+charts are click-to-filter: a slice, legend row or bar sets (or clears) its
+dropdown.
 
 Two intentional departures from the template, both flagged in its own comments:
 
@@ -83,6 +84,12 @@ if ss["sort_col"] not in dict(style.SORT_OPTIONS):
     ss["sort_col"] = "inventory_value"
 ss.setdefault("sort_dir", "↓ Desc")
 ss.setdefault("_sort_dir_last", ss["sort_dir"])
+# The brand cards' toggles: Cases for Inventory, $ for Market. A toggle skipped
+# by the empty-page stop loses its widget state, so it re-seeds from its `_last`
+# shadow, not the default.
+for _key, _default in (("seg_brand_inv", "cases"), ("seg_brand_mkt", "value")):
+    ss.setdefault(_key, ss.get(f"_{_key}_last", _default))
+    ss.setdefault(f"_{_key}_last", ss[_key])
 ss.setdefault("selected_item", "—")
 ss.setdefault("rows", 25)
 # Bumped by a row click to arm the drill-down scroll anchor (see the bottom).
@@ -159,6 +166,13 @@ def _pickable(frame: pd.DataFrame, fkey: str, col: str) -> frozenset[str]:
     the selected label clickable whatever this returns.
     """
     return frozenset(OPTIONS[fkey]) & frozenset(frame[col].astype(str).unique())
+
+
+SEG_LABELS = {   # the toggle labels are markdown: escape a leading # and any $
+    "cases": r"\# of Cases",
+    "value": r"\$ Value",
+    "markup": "Markup (×)",
+}
 
 
 # Approximate row / (header + footer) heights for the custom table, used to turn
@@ -307,24 +321,45 @@ with a2:
         selected=sel_aging, pickable=pick_aging),
         key="chart_aging_value", fkey="f_aging")
 
-# ── inventory by brand ───────────────────────────────────────────────────────
-# Sorted bars, not donuts: Brand Bucket has 10 categories.
-style.render(style.section_label_html("Inventory by Brand"))
+# ── inventory & market value by brand ────────────────────────────────────────
+# Sorted bars, not donuts: Brand Bucket has 10 categories. Two cards, each with
+# a toggle above it. $ Value on the Market card is wholesale_value, the table's
+# basis: with no brand picked and the search empty its bars sum to the table
+# footer and to the Wholesale Value tile.
+style.render(style.section_label_html("Inventory & Market Value by Brand"))
 sel_brand = ss["f_brand_bucket"] or None
 pick_brand = _pickable(brand_frame, "f_brand_bucket", "brand_bucket")
 b1, b2 = st.columns(2)
 with b1:
-    _chart(style.hbars_card_html(
-        "Inventory by brand —", "# of Cases",
-        tx.brand_composition(brand_frame, "quantity_cases"), tx.fmtq,
-        selected=sel_brand, pickable=pick_brand),
-        key="chart_brand_cases", fkey="f_brand_bucket")
+    st.segmented_control("Inventory by Brand", ["cases", "value"], key="seg_brand_inv",
+                         format_func=SEG_LABELS.get, on_change=_sticky,
+                         args=("seg_brand_inv",), label_visibility="collapsed")
+    if ss["seg_brand_inv"] == "value":
+        bold, rows, fmt_fn = ("Inventory Value",
+                              tx.brand_composition(brand_frame, "inventory_value"),
+                              tx.fmt_abbr)
+    else:
+        bold, rows, fmt_fn = ("# of Cases",
+                              tx.brand_composition(brand_frame, "quantity_cases"), tx.fmtq)
+    _chart(style.hbars_card_html("Inventory by brand —", bold, rows, fmt_fn,
+                                 selected=sel_brand, pickable=pick_brand),
+           key="chart_brand_inv", fkey="f_brand_bucket")
 with b2:
-    _chart(style.hbars_card_html(
-        "Inventory by brand —", "Inventory Value",
-        tx.brand_composition(brand_frame, "inventory_value"), tx.fmt_abbr,
-        selected=sel_brand, pickable=pick_brand),
-        key="chart_brand_value", fkey="f_brand_bucket")
+    st.segmented_control("Market Value by Brand", ["value", "markup"], key="seg_brand_mkt",
+                         format_func=SEG_LABELS.get, on_change=_sticky,
+                         args=("seg_brand_mkt",), label_visibility="collapsed")
+    if ss["seg_brand_mkt"] == "markup":
+        mkt_html = style.hbars_card_html(
+            "Market value by brand —", "Markup (×)", tx.brand_markup(brand_frame),
+            tx.fmt_mult, selected=sel_brand, pickable=pick_brand, neg_below=1.0,
+            sub="Wholesale ÷ Oracle cost · priced SKUs only",
+            empty="No priced SKUs match these filters.")
+    else:
+        mkt_html = style.hbars_card_html(
+            "Market value by brand —", f"Wholesale (DN × {tx.WHOLESALE_FACTOR:.0%})",
+            tx.brand_composition(brand_frame, "wholesale_value"), tx.fmt_abbr,
+            selected=sel_brand, pickable=pick_brand)
+    _chart(mkt_html, key="chart_brand_mkt", fkey="f_brand_bucket")
 
 # ── product detail ───────────────────────────────────────────────────────────
 style.render(style.section_label_html("Product Detail"))

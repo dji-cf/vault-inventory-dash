@@ -17,7 +17,7 @@ HTML disagree on how something looks, the HTML is right.
 | Header | Live-snapshot label, data-pull freshness, SKU / brand / total-value facts, mapping split |
 | KPI cards | Products, SKUs, Cases, Inventory Valuation, Wholesale Value (80%), Unrealized Gross Margin |
 | Aging composition | Two donuts — cases and inventory value, by aging bucket |
-| Inventory by brand | Two sorted bar charts — cases and inventory value, by brand bucket |
+| Inventory & market value by brand | Two sorted bar charts by brand bucket, each with a toggle: Inventory (# of cases / inventory value) and Market (wholesale value / markup ×) |
 | Product detail | 15 columns: the product name plus 4 banded groups (Identity, Inventory, Pricing, Margin), sortable, with a footer total row |
 | Drill-down | Click any row for the SKU Snapshot: every field the table drops (Dealernet name, street date, brand, pack config, mapping, DN Trades, DN Latest), DN Price and Market Value at both 100% and 80%, and a 36-month price history chart |
 | Price history | In the SKU Snapshot: monthly Dealernet case **trade** price over 36 months — the wholesale (80%) line in front, the raw 100% behind it, a dashed unit-cost reference and a per-month trade-count strip. Months with no trades are gaps, never zeros; a month backed by a single trade is drawn as a hollow point |

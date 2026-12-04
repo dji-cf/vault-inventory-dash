@@ -450,6 +450,30 @@ def brand_composition(df: pd.DataFrame, value_col: str) -> list[dict]:
     return rows
 
 
+def brand_markup(df: pd.DataFrame) -> list[dict]:
+    """Σwholesale ÷ Σinventory_value per bucket, PRICED rows only, largest first.
+
+    Same basis as the KPI markup chip (``stat_cards``): priced means a Dealernet
+    price per case, and the multiple is recomputed from sums, never averaged per
+    row, so a bucket's bar equals the chip filtered to that bucket. A bucket with
+    no priced row, or whose priced cost sums to <= 0, has no meaningful multiple
+    and is dropped.
+    """
+    priced = df[df["dealernet_price_per_case"].notna()]
+    rows = []
+    for k, grp in priced.groupby("brand_bucket", observed=True):
+        inv = float(grp["inventory_value"].sum())
+        if inv <= 0:
+            continue
+        ws = float(grp["wholesale_value"].sum())
+        rows.append({
+            "label": str(k), "value": ws / inv, "color": brand_color(k),
+            "tip": f"{fmt_abbr(ws)} wholesale ÷ {fmt_abbr(inv)} cost",
+        })
+    rows.sort(key=lambda r: r["value"], reverse=True)
+    return rows
+
+
 # Columns whose footer total is a plain sum. Ratio columns are absent by design.
 _SUMMABLE = ("quantity_cases", "inventory_value", "wholesale_value",
              "total_potential_profit", "dn_listing_count")

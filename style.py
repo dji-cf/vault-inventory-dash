@@ -731,18 +731,23 @@ div[class*="st-key-f_search"] input { font-size: 13px; padding: 8px 14px; }
   border-color: var(--accent); color: var(--accent);
 }
 
-/* PRODUCT DETAIL controls - the same segmented idiom, on white rather than navy. */
-div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] {
+/* PRODUCT DETAIL controls and the BRAND CARD toggles (seg_brand_inv,
+   seg_brand_mkt) - the same segmented idiom, on white rather than navy. */
+div[class*="st-key-sort_"] div[data-testid="stButtonGroup"],
+div[class*="st-key-seg_"] div[data-testid="stButtonGroup"] {
   border: 1px solid var(--border);
   border-radius: 6px; overflow: hidden; gap: 0; width: fit-content;
 }
-div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] button {
+div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] button,
+div[class*="st-key-seg_"] div[data-testid="stButtonGroup"] button {
   font-size: 11px;
   border: none; border-right: 1px solid var(--border); border-radius: 0;
   background: var(--surface); color: var(--muted); padding: 5px 12px; min-height: 0;
 }
-div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] button:last-child { border-right: none; }
-div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] button[data-selected] {
+div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] button:last-child,
+div[class*="st-key-seg_"] div[data-testid="stButtonGroup"] button:last-child { border-right: none; }
+div[class*="st-key-sort_"] div[data-testid="stButtonGroup"] button[data-selected],
+div[class*="st-key-seg_"] div[data-testid="stButtonGroup"] button[data-selected] {
   background: var(--surface2); color: var(--text); font-weight: 600;
 }
 div[class*="st-key-sort_"] input, .st-key-rows input {
@@ -1172,24 +1177,29 @@ def donut_card_html(title_prefix: str, title_bold: str, rows: list[dict],
 
 def hbars_card_html(title_prefix: str, title_bold: str, rows: list[dict], fmt_fn, *,
                     selected: str | None = None,
-                    pickable: frozenset[str] = frozenset()) -> str:
+                    pickable: frozenset[str] = frozenset(),
+                    neg_below: float = 0.0, sub: str | None = None,
+                    empty: str = "No inventory matches these filters.") -> str:
     """Sorted horizontal bars — used for brand buckets, which have 10 categories.
 
     Bar width is scaled by the largest ABSOLUTE value so a negative bucket (real,
     caused by the retained non-positive-quantity SKUs) still renders a visible
-    bar; negatives are tinted red rather than given a negative width, which
-    would silently draw nothing.
+    bar; bars below ``neg_below`` are tinted red rather than given a negative
+    width, which would silently draw nothing. ``neg_below`` is 0 for amounts and
+    1.0 for markup multiples (wholesale below cost).
 
-    A ``selected`` label with no row (its bucket summed to zero) gets a
-    placeholder row at the bottom, an empty track and an em dash, so it can
-    still be clicked off.
+    A row's optional ``tip`` joins its tooltip. ``sub`` is a basis line under the
+    title. A ``selected`` label with no row (its bucket summed to zero or was
+    dropped) gets a placeholder row at the bottom, an empty track and an em dash,
+    so it can still be clicked off.
     """
     head = ('<div class="chart-wrap">'
-            f'<div class="chart-title">{escape(title_prefix)} <b>{escape(title_bold)}</b></div>')
+            f'<div class="chart-title">{escape(title_prefix)} <b>{escape(title_bold)}</b></div>'
+            + (f'<div class="chart-sub">{escape(sub)}</div>' if sub else ""))
     if selected is not None and selected not in {str(row["label"]) for row in rows}:
         rows = rows + [{"label": selected, "value": None, "color": ""}]
     if not rows:
-        return head + '<div class="no-data">No inventory matches these filters.</div></div>'
+        return head + f'<div class="no-data">{escape(empty)}</div></div>'
 
     scale = max((abs(row["value"]) for row in rows if row["value"] is not None),
                 default=0.0) or 1.0
@@ -1199,12 +1209,15 @@ def hbars_card_html(title_prefix: str, title_bold: str, rows: list[dict], fmt_fn
         can, state = _pick_state(label, selected, pickable)
         fill = ""
         if v is not None:
-            color = "var(--neg)" if v < 0 else row["color"]
+            color = "var(--neg)" if v < neg_below else row["color"]
             fill = (f'<span class="hbar-fill" style="background:{color};'
                     f'width:{abs(v) / scale * 100:.1f}%"></span>')
+        tip = f"{label}: {fmt_fn(v)}"
+        if row.get("tip"):
+            tip += f" · {row['tip']}"
         bars.append(
             f'<div class="{_cls("hbar-row", state)}"'
-            f' title="{escape(f"{label}: {fmt_fn(v)}" + _pick_hint(can, state))}"'
+            f' title="{escape(tip + _pick_hint(can, state))}"'
             f'{_pick_attrs(label, can, state, keyboard=True)}>'
             f'<span class="hbar-label">{escape(label)}</span>'
             f'<span class="hbar-track">{fill}</span>'
