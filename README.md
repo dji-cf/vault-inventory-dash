@@ -44,13 +44,15 @@ that with a `DATA PULLED` stamp — relative age, with the absolute timestamp on
 hover.
 
 **Dealernet prices** come from the offer feed
-`DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`: the all-time
+`DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`, joined on
+`PRODUCT_ID` to `DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API`
+(name, category, box type, UPCs; a SKU matches on any of a product's UPCs): the all-time
 average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
 (*Wanted*) together. Each SKU resolves to exactly one Dealernet `PRODUCT_ID`:
 
 1. **By UPC** (`year_priority` 0, *UPC Match*): the SKU's UPCs from
    `TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM` (dashes stripped) against
-   the feed's comma-separated `UPC` list.
+   the product's `UPCS` array and `UPC_DETAILS` UPCs (any match).
 2. **Else by attributes**: `EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS` on
    (category, subcategory, box type, year) with a three-tier year fallback —
    exact, then year−1, then year−2 — because a split-year product (e.g. a 23/24

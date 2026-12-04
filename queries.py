@@ -23,11 +23,17 @@ Shape notes that the rest of the app depends on:
   case/box item stays visible even when it is momentarily at zero or negative,
   and it is why some SKUs carry a zero or negative ``quantity_cases``. The
   charts clamp for it and the UI captions it; do not "fix" it by filtering here.
-* Dealernet prices come from the offer feed
-  ``DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`` (asks and
-  bids together), as the all-time average CASE offer price
+* Dealernet prices come from the SILVER offer feed
+  ``DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`` (one row
+  per trade; asks and bids together), joined on ``PRODUCT_ID`` to
+  ``DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API`` (one row per
+  product: name, category, subcategory, box type, UPCs). Source per Mary
+  Nikhitha Gode (Data Eng): Slack 2026-11-25 (both tables, fully backfilled,
+  daily) and email 2026-12-03 (map by UPC, match ANY of the product's UPCs).
+  Price is the all-time average CASE offer price
   (``BOXES_PER_CASE > 1``). Each SKU resolves to one Dealernet ``PRODUCT_ID``:
-  first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM``), then by the
+  first by UPC (``TOPPS_DATA_PROD.STAGING.STG_SPS__SUPPLIER_ITEM`` against any
+  of the product's ``UPCS`` / ``UPC_DETAILS``), then by the
   attribute mapping ``EDP_SILVER.PRODUCT.DEALERNET_SKU_MAPPINGS`` on (category,
   subcategory, box type, year) with a three-tier year fallback — exact, then
   year-1, then year-2 — because split-year products (e.g. 23/24) are mapped as
@@ -60,25 +66,36 @@ from datetime import date
 # 'Blaster v2', ...; the mapping table names v1 bare ('Blaster') and keeps v2+,
 # so only a trailing ' v1' is stripped before the attribute join.
 _DN_CTES = """dn_offers AS (
+    -- SILVER offer history carries no name / UPC / category text; those come
+    -- from SILVER products (one row per PRODUCT_ID). YEAR_CLEANED stays the
+    -- offer row's.
     SELECT
-        PRODUCT_ID,
-        NAME,
-        UPC,
-        CATEGORY,
-        TRIM(SUBCATEGORY)                                AS subcategory,
-        REGEXP_REPLACE(TRIM(BOX_TYPE), ' v1$', '')       AS box_type_norm,
-        YEAR_CLEANED,
-        PRICE,
-        TRANSACTION_DATE_ET
-    FROM DESA_BRONZE.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API
-    WHERE BOXES_PER_CASE > 1
+        o.PRODUCT_ID,
+        p.NAME,
+        p.CATEGORY,
+        TRIM(p.SUBCATEGORY)                              AS subcategory,
+        REGEXP_REPLACE(TRIM(p.BOX_TYPE), ' v1$', '')     AS box_type_norm,
+        o.YEAR_CLEANED,
+        o.PRICE,
+        o.TRANSACTION_DATE_ET
+    FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API o
+    JOIN DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API p
+        ON p.PRODUCT_ID = o.PRODUCT_ID
+    WHERE o.BOXES_PER_CASE > 1
 ),
 
 dn_product_upc AS (
-    -- The feed's UPC column is a comma list; one row per (product, UPC).
-    SELECT DISTINCT p.PRODUCT_ID, TRIM(u.value) AS upc
-    FROM (SELECT DISTINCT PRODUCT_ID, UPC FROM dn_offers WHERE UPC IS NOT NULL) p,
-         LATERAL SPLIT_TO_TABLE(p.UPC, ',') u
+    -- One row per (product, UPC); a SKU matches on ANY of a product's UPCs
+    -- (Mary, 2026-12-03). UPCS is an array; UPC_DETAILS ({type, upc} objects)
+    -- held 10 pairs missing from UPCS on 2026-12-04, so both are read.
+    SELECT p.PRODUCT_ID, TRIM(REPLACE(u.value::STRING, '-', '')) AS upc
+    FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API p,
+         LATERAL FLATTEN(INPUT => p.UPCS) u
+    UNION
+    SELECT p.PRODUCT_ID, TRIM(REPLACE(u.value:upc::STRING, '-', '')) AS upc
+    FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_PRODUCTS_API p,
+         LATERAL FLATTEN(INPUT => p.UPC_DETAILS) u
+    WHERE u.value:upc IS NOT NULL
 ),
 
 dn_product_attrs AS (
