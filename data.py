@@ -37,6 +37,12 @@ _SPCS_TOKEN_PATH = "/snowflake/session/token"
 # together and the freshness stamp cannot drift away from the data it describes.
 _TTL = timedelta(hours=2)
 
+# Floor on the drill-down chart's x-axis, in months. A SKU whose offers all fall in
+# the last month or two keeps a window this wide, so the line occupies the slice of
+# time it really covers instead of being stretched across the whole chart. Matches
+# the sparkline's 12-month window, so the two read on the same timescale.
+MIN_DETAIL_SLOTS = 12
+
 
 def _running_in_snowflake() -> bool:
     """True when hosted by Streamlit-in-Snowflake or a Snowpark Container service."""
@@ -134,6 +140,7 @@ _NUMERIC_COLS = (
     "margin_dollars_per_case",
     "markup_multiple",
     "margin_pct",
+    "dn_product_id",
     "boxes_per_case",
     "packs_per_box",
     "cards_per_pack",
@@ -211,6 +218,13 @@ def load_inventory(as_of: date | None = None) -> tuple[pd.DataFrame, datetime]:
     if "street_date_year" in df.columns:
         df["street_date_year"] = df["street_date_year"].astype("Int64")
 
+    # dn_product_id is interpolated into the drill-down's history query, so it must
+    # be a clean nullable integer too: a float would render as "12504.0" and match
+    # no Dealernet product, and int() of a NaN raises rather than returning NULL.
+    # Int64 keeps an unmapped SKU as pd.NA, which the caller tests before querying.
+    if "dn_product_id" in df.columns:
+        df["dn_product_id"] = df["dn_product_id"].round().astype("Int64")
+
     # The SQL already assigns the bucket; making it an ORDERED categorical here is
     # what keeps the donuts, the legend and the filter dropdown in ramp order
     # (oldest last) and keeps empty buckets visible as zero rows.
@@ -258,3 +272,49 @@ def load_dn_price_history(as_of: date | None = None) -> dict[str, tuple[list[dat
               .reindex(columns=months))
     return {str(k): (months, [float(v) for v in vals])
             for k, vals in zip(grid.index, grid.to_numpy())}
+
+
+@st.cache_data(ttl=_TTL, show_spinner=False)
+def load_sku_price_history(
+    product_id, as_of: date | None = None
+) -> tuple[list[date], list[float], list[int]]:
+    """Monthly Dealernet case price + offer count for ONE product.
+
+    Returns ``(months, prices, counts)``, three parallel lists aligned to the
+    window from ``queries.detail_months(as_of)``, oldest first. A month with no
+    Dealernet case offers carries ``NaN`` price and ``0`` count — never a zero
+    price, which would read as a collapse rather than an absence (the same rule
+    load_dn_price_history follows).
+
+    LEADING empty months are trimmed, so a product whose offers only begin part
+    way through the window renders the months it has rather than a line crammed
+    into the right-hand third. Interior and trailing gaps are kept: a trailing gap
+    is the meaningful fact that nothing has traded lately.
+
+    Keyed per product, so each SKU the reader opens caches separately under the
+    shared TTL. ``show_spinner=False``: the panel is already on screen and a
+    spinner on every row click reads as a fault.
+    """
+    months = queries.detail_months(as_of)
+    df = _connection().query(
+        queries.detail_price_history_sql(product_id, as_of), ttl=_TTL)
+    if df.empty:
+        return [], [], []
+    df.columns = [c.lower() for c in df.columns]
+    df["month_start"] = pd.to_datetime(df["month_start"], errors="coerce").dt.date
+    df["case_price"] = pd.to_numeric(df["case_price"], errors="coerce")
+    df["n_offers"] = pd.to_numeric(df["n_offers"], errors="coerce")
+
+    by_month = df.set_index("month_start")
+    prices = [float(by_month["case_price"].get(m, float("nan"))) for m in months]
+    counts = [int(by_month["n_offers"].get(m, 0) or 0) for m in months]
+
+    first = next((i for i, v in enumerate(prices) if not pd.isna(v)), None)
+    if first is None:
+        return [], [], []
+    # Trim the leading empties, but never below MIN_DETAIL_SLOTS months. Trimming
+    # all the way would stretch a two-month series across the full chart width,
+    # where it reads as a long, confident trend; keeping a floor leaves it sitting
+    # in the right-hand slice of a longer axis, which is what it actually is.
+    first = min(first, max(0, len(months) - MIN_DETAIL_SLOTS))
+    return months[first:], prices[first:], counts[first:]

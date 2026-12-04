@@ -23,6 +23,7 @@ Reproducing those in Altair would approximate the design instead of porting it.
 """
 from __future__ import annotations
 
+import math
 import os
 from datetime import date, datetime, timezone
 from html import escape
@@ -30,6 +31,7 @@ from html import escape
 import pandas as pd
 
 import streamlit as st
+import queries  # leaf module (imports only datetime) - no cycle
 import transforms as tx
 
 # Freshness tooltips read best in the reader's own wall-clock time. The zone is
@@ -329,6 +331,78 @@ _CHROME_CSS = """
   letter-spacing: 0; color: var(--muted); margin-bottom: 4px;
 }
 .fct .detail-cell .dc-val { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* Drill-down price history. PAGE-LEVEL on purpose: the panel is emitted straight
+   into the page, so the .spark* rules in _TABLE_CSS and the .chart-* rules in
+   _CHART_CSS - which ship into component shadow roots - cannot reach it. These
+   few rules are therefore duplicated rather than imported. No less-than character
+   anywhere in here: see _checked(). */
+.fct .detail-chart {
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 16px 20px 14px;
+}
+.fct .detail-chart-title {
+  font-size: 12px; font-weight: 700; letter-spacing: 0; color: var(--muted);
+  margin-bottom: 10px;
+}
+.fct .detail-chart-title b { color: var(--text); font-weight: 700; }
+.fct .detail-chart .legend { margin-bottom: 12px; gap: 16px; }
+.fct .legend-dot.dot-line { height: 0; border-radius: 0; border-top: 2px solid var(--accent2); }
+.fct .legend-dot.dot-raw { height: 0; border-radius: 0; border-top: 2px dotted var(--muted); }
+.fct .legend-dot.dot-cost { height: 0; border-radius: 0; border-top: 2px dashed var(--accent); }
+.fct .legend-dot.dot-vol { background: var(--muted); opacity: .35; }
+.fct svg.pchart { display: block; width: 100%; height: auto; overflow: visible; }
+.fct svg.pchart .pc-grid { stroke: var(--border); stroke-width: 1; }
+.fct svg.pchart .pc-axis-lbl {
+  font-family: 'Inter', sans-serif; font-size: 9.5px; fill: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* Offer counts: deliberately gray and subordinate, so blue and green keep meaning
+   only cost and price. A one-offer month still gets a visible stub (see the
+   builder's minimum bar height). */
+.fct svg.pchart .pc-vol { fill: var(--muted); opacity: .35; }
+/* Cost is BLUE and price-side is GREEN, matching _mix_bar's encoding, which has
+   already taught this dashboard's readers that pairing. Gold is reserved for
+   Inventory Value. */
+.fct svg.pchart .pc-cost {
+  fill: none; stroke: var(--accent); stroke-width: 1.25; stroke-dasharray: 5 4;
+}
+.fct svg.pchart .pc-cost-lbl {
+  font-family: 'Inter', sans-serif; font-size: 9.5px; font-weight: 600;
+  fill: var(--accent); font-variant-numeric: tabular-nums;
+}
+.fct svg.pchart .pc-raw {
+  fill: none; stroke: var(--muted); stroke-width: 1.5; opacity: .8;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.fct svg.pchart .pc-raw-gap {
+  fill: none; stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 2; opacity: .45;
+}
+.fct svg.pchart .pc-raw-pt { fill: var(--muted); opacity: .8; }
+.fct svg.pchart .pc-ws {
+  fill: none; stroke: var(--accent2); stroke-width: 2;
+  stroke-linejoin: round; stroke-linecap: round;
+}
+.fct svg.pchart .pc-ws-gap {
+  fill: none; stroke: var(--accent2); stroke-width: 1.25; stroke-dasharray: 3 3; opacity: .7;
+}
+.fct svg.pchart .pc-ws-pt { fill: var(--accent2); }
+/* A month backed by a single offer is drawn hollow. 35% of priced months are
+   single-offer, so this is the chart's most load-bearing honesty signal. */
+.fct svg.pchart .pc-thin { fill: var(--surface); stroke: var(--accent2); stroke-width: 1.5; }
+.fct svg.pchart .pc-end {
+  font-family: 'Inter', sans-serif; font-size: 11px; font-weight: 700;
+  fill: var(--accent2); font-variant-numeric: tabular-nums;
+}
+.fct svg.pchart .pc-hit { fill: transparent; }
+.fct svg.pchart .pc-hit:hover { fill: var(--text); fill-opacity: .05; }
+.fct .pchart-note { font-size: 11px; color: var(--muted); margin-top: 10px; line-height: 1.5; }
+.fct .pchart-note em { font-style: normal; color: var(--text); font-weight: 600; }
+.fct .pchart-empty {
+  font-size: 12px; color: var(--muted); font-style: italic;
+  background: var(--surface2); border-radius: 6px; padding: 18px 20px; text-align: center;
+}
 """
 
 # The four charts render inside interactive.chart's shadow root (click-to-filter),
@@ -570,6 +644,13 @@ div[data-testid="stMarkdownContainer"]:has(> .fct) { line-height: 0; }
 div[data-testid="stHtml"] > *,
 div[data-testid="stMarkdownContainer"] > .fct { line-height: normal; }
 div[data-testid="stMarkdownContainer"]:has(> .fct) { margin-bottom: 0; }
+/* The drill-down panel is the LAST element on the page, so a click on a row
+   could only ever scroll it as far as the page bottom - on a tall viewport it
+   would stop a few hundred pixels short of the top. Reserving a viewport for the
+   panel's block gives the scroll somewhere to go, so the panel lands at the top
+   of the screen (see interactive.scroll_anchor). The space exists only while a
+   drill-down is open, because the element itself does. */
+div[data-testid="stElementContainer"]:has(.detail-panel) { min-height: 100vh; }
 """
 
 
@@ -1195,6 +1276,26 @@ def _money0(v: float) -> str:
     return f"${v:,.0f}"
 
 
+def _runs(pts: list[tuple[int, float]]) -> list[list[tuple[int, float]]]:
+    """Split points into runs of CONSECUTIVE slot indices.
+
+    Shared by the table sparkline and the drill-down price chart so the two can
+    never disagree about what counts as a gap: each run is drawn as one solid
+    segment, and the space between runs is bridged with a dotted line.
+    """
+    if not pts:
+        return []
+    runs, cur = [], [pts[0]]
+    for p in pts[1:]:
+        if p[0] == cur[-1][0] + 1:
+            cur.append(p)
+        else:
+            runs.append(cur)
+            cur = [p]
+    runs.append(cur)
+    return runs
+
+
 def _price_sparkline(trend) -> str:
     """Inline SVG for one SKU's ``(months, prices)``, or the no-history note.
 
@@ -1223,15 +1324,7 @@ def _price_sparkline(trend) -> str:
         y = h / 2 if span <= 0 else pad + (h - 2 * pad) * (1 - (v - lo) / span)
         return x, y
 
-    # Runs of consecutive month indices become one segment each.
-    runs, cur = [], [pts[0]]
-    for p in pts[1:]:
-        if p[0] == cur[-1][0] + 1:
-            cur.append(p)
-        else:
-            runs.append(cur)
-            cur = [p]
-    runs.append(cur)
+    runs = _runs(pts)
     # Dotted bridges across interior gaps, drawn first so the solid runs and
     # dots paint over their ends. Leading/trailing empty months get none.
     marks = []
@@ -1262,6 +1355,291 @@ def _price_sparkline(trend) -> str:
             f'<title>{tip}</title><rect class="spark-hit" width="{w}" height="{h}"/>'
             + "".join(marks)
             + f'<circle class="spark-dot" cx="{lx:.1f}" cy="{ly:.1f}" r="2.25"/></svg>')
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# DRILL-DOWN PRICE HISTORY CHART
+# ══════════════════════════════════════════════════════════════════════════════
+# The big sibling of _price_sparkline: same gap/run logic (both call _runs), same
+# <title>-only hover, but a real axis, two price bases, a cost reference line and
+# an offer-count strip. It is PAGE-LEVEL html (see render(raw=True)), not a
+# component, so the SVG must stay free of newlines and all hover is native <title>.
+_PC = {
+    "w": 960, "pad_l": 58, "pad_r": 16,
+    "top": 14, "bot": 152,            # price plot band
+    "vol_top": 168, "vol_bot": 200,   # offer-count strip
+    "xlbl": 218, "h": 232,
+}
+
+
+# The share of the plot the PRICE band must keep once the cost line is folded into
+# the y domain. Below this the cost line is pinned and labelled instead.
+_PC_BAND_MIN = 0.35
+
+
+def _nice_axis(lo: float, hi: float, ticks: int = 4) -> tuple[float, float, list[float]]:
+    """Round ``[lo, hi]`` out to a 1 / 2 / 5 x 10^k step and return the tick values."""
+    if not (hi > lo):
+        pad = abs(hi) * 0.1 or 1.0
+        lo, hi = hi - pad, hi + pad
+    raw = (hi - lo) / max(1, ticks)
+    mag = 10.0 ** math.floor(math.log10(raw)) if raw > 0 else 1.0
+    step = next((m * mag for m in (1, 2, 2.5, 5, 10) if m * mag >= raw), 10 * mag)
+    nlo = math.floor(lo / step) * step
+    nhi = math.ceil(hi / step) * step
+    out, v = [], nlo
+    while v <= nhi + step * 1e-9:
+        out.append(round(v, 6))
+        v += step
+    return nlo, nhi, out
+
+
+def _series_marks(pts, xy, cls: str) -> list[str]:
+    """One series as solid runs, dotted gap bridges and isolated dots.
+
+    ``cls`` is the CSS stem: ``pc-ws`` yields ``.pc-ws`` / ``.pc-ws-gap`` /
+    ``.pc-ws-pt``. Bridges are emitted FIRST so the solid runs paint over them,
+    exactly as _price_sparkline does.
+    """
+    runs = _runs(pts)
+    marks = []
+    for a, b in zip(runs, runs[1:]):
+        (x1, y1), (x2, y2) = xy(*a[-1]), xy(*b[0])
+        marks.append(f'<line class="{cls}-gap" x1="{x1:.1f}" y1="{y1:.1f}" '
+                     f'x2="{x2:.1f}" y2="{y2:.1f}"/>')
+    for run in runs:
+        coords = [xy(i, v) for i, v in run]
+        if len(coords) == 1:
+            x, y = coords[0]
+            marks.append(f'<circle class="{cls}-pt" cx="{x:.1f}" cy="{y:.1f}" r="2"/>')
+        else:
+            line = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+            marks.append(f'<polyline class="{cls}" points="{line}"/>')
+    return marks
+
+
+def _price_history_svg(months, prices, counts, *, unit_cost) -> str:
+    """The chart for one SKU. ``prices`` are the RAW (100%) monthly averages.
+
+    The wholesale (80%) line is the primary series, because every headline figure
+    in this dashboard is on that basis; the raw line sits behind it, lighter, as
+    context. ``unit_cost`` is a flat reference, not a history.
+    """
+    n = len(prices)
+    pts_raw = [(i, float(v)) for i, v in enumerate(prices)
+               if v is not None and not pd.isna(v)]
+    if n == 0 or not pts_raw:
+        return ""
+    pts_ws = [(i, v * tx.WHOLESALE_FACTOR) for i, v in pts_raw]
+
+    g = _PC
+    plot_w = g["w"] - g["pad_l"] - g["pad_r"]
+    # A single priced month still gets a chart (27% of SKUs are in that state), so
+    # the x divisor must never be zero; one point lands at the left edge.
+    def x_of(i: int) -> float:
+        return g["pad_l"] + (plot_w * i / (n - 1) if n > 1 else 0.0)
+
+    lo = min(v for _i, v in pts_ws)
+    hi = max(v for _i, v in pts_raw)
+    span0 = hi - lo
+
+    # The cost line joins the y domain only while the PRICE band stays readable.
+    # Oracle cost can be a tiny fraction of a secondary-market offer price (see
+    # MARGIN_CAVEAT.md on the ~12.8x blended markup), and stretching the axis to
+    # reach it would flatten the price line into a horizontal smear - losing the
+    # movement the chart exists to show. The test is therefore "would the price
+    # band still fill at least _PC_BAND_MIN of the plot": if not, the line is
+    # pinned to the nearer edge and labelled "(off scale)", so a pinned line can
+    # never be misread as a level while its real value stays on screen.
+    cost = None if unit_cost is None or pd.isna(unit_cost) else float(unit_cost)
+    cost_off = False
+    if cost is not None and cost > 0:
+        widened = max(hi, cost) - min(lo, cost)
+        if span0 <= 0 or span0 / widened >= _PC_BAND_MIN:
+            lo, hi = min(lo, cost), max(hi, cost)
+        else:
+            cost_off = True
+    else:
+        cost = None
+
+    nlo, nhi, tick_vals = _nice_axis(lo, hi)
+    vspan = (nhi - nlo) or 1.0
+
+    def y_of(v: float) -> float:
+        return g["bot"] - (g["bot"] - g["top"]) * (v - nlo) / vspan
+
+    def xy(i: int, v: float) -> tuple[float, float]:
+        return x_of(i), y_of(v)
+
+    parts = []
+    # Gridlines + $ labels.
+    for tv in tick_vals:
+        y = y_of(tv)
+        parts.append(f'<line class="pc-grid" x1="{g["pad_l"]:.0f}" y1="{y:.1f}" '
+                     f'x2="{g["w"] - g["pad_r"]:.0f}" y2="{y:.1f}"/>')
+        parts.append(f'<text class="pc-axis-lbl" x="{g["pad_l"] - 8:.0f}" '
+                     f'y="{y + 3:.1f}" text-anchor="end">{escape(_money0(tv))}</text>')
+
+    # Offer-count strip. Scaled to the window's own peak, with a floor so a
+    # single-offer month is a visible stub rather than nothing.
+    max_n = max(counts) if counts else 0
+    if max_n > 0:
+        bar_w = max(2.0, min(14.0, plot_w / max(n, 1) * 0.5))
+        vh = g["vol_bot"] - g["vol_top"]
+        for i, c in enumerate(counts):
+            if c <= 0:
+                continue
+            bh = max(1.5, vh * c / max_n)
+            parts.append(f'<rect class="pc-vol" x="{x_of(i) - bar_w / 2:.1f}" '
+                         f'y="{g["vol_bot"] - bh:.1f}" width="{bar_w:.1f}" '
+                         f'height="{bh:.1f}" rx="1"/>')
+        parts.append(f'<text class="pc-axis-lbl" x="{g["pad_l"] - 8:.0f}" '
+                     f'y="{g["vol_bot"]:.0f}" text-anchor="end">'
+                     f'{tx.fmtq(max_n)}</text>')
+        parts.append(f'<text class="pc-axis-lbl" x="{g["pad_l"] - 8:.0f}" '
+                     f'y="{g["vol_top"] + 8:.0f}" text-anchor="end">offers</text>')
+
+    # Cost reference line.
+    if cost is not None:
+        cy = y_of(min(max(cost, nlo), nhi)) if cost_off else y_of(cost)
+        parts.append(f'<line class="pc-cost" x1="{g["pad_l"]:.0f}" y1="{cy:.1f}" '
+                     f'x2="{g["w"] - g["pad_r"]:.0f}" y2="{cy:.1f}"/>')
+        lbl = f"Cost {_money0(cost)}" + (" (off scale)" if cost_off else "")
+        parts.append(f'<text class="pc-cost-lbl" x="{g["pad_l"] + 4:.0f}" '
+                     f'y="{cy - 5:.1f}">{escape(lbl)}</text>')
+
+    # Raw 100% behind, wholesale 80% in front.
+    parts += _series_marks(pts_raw, xy, "pc-raw")
+    parts += _series_marks(pts_ws, xy, "pc-ws")
+
+    # Per-point markers on the primary series; hollow where one offer backs it.
+    for i, v in pts_ws:
+        thin = counts[i] == 1
+        cls = "pc-thin" if thin else "pc-ws-pt"
+        parts.append(f'<circle class="{cls}" cx="{x_of(i):.1f}" '
+                     f'cy="{y_of(v):.1f}" r="{2.6 if thin else 2.4:.1f}"/>')
+
+    # x labels, thinned so the ticks cannot collide. The last month is always
+    # labelled; if the regular tick before it would land too close, that one is
+    # dropped rather than letting the two overprint each other.
+    every = max(1, math.ceil(n / 12))
+    show = list(range(0, n, every))
+    while len(show) > 1 and (n - 1) - show[-1] < max(1, round(every * 0.9)):
+        show.pop()
+    if show and show[-1] != n - 1:
+        show.append(n - 1)
+    for i in sorted(set(show)):
+        anchor = "start" if i == 0 else "end" if i == n - 1 else "middle"
+        parts.append(f'<text class="pc-axis-lbl" x="{x_of(i):.1f}" '
+                     f'y="{g["xlbl"]:.0f}" text-anchor="{anchor}">'
+                     f'{escape(f"{months[i]:%b %y}")}</text>')
+
+    # One hit rect per month, carrying the month's numbers as a native tooltip.
+    slot = plot_w / max(n - 1, 1)
+    for i in range(n):
+        v = prices[i]
+        if v is None or pd.isna(v):
+            tip = f"{months[i]:%b %Y} - no case offers"
+        else:
+            tip = (f"{months[i]:%b %Y} - {tx.fmtq(counts[i])} "
+                   f"offer{'' if counts[i] == 1 else 's'} - wholesale "
+                   f"{_money0(float(v) * tx.WHOLESALE_FACTOR)} - DN avg "
+                   f"{_money0(float(v))}")
+        parts.append(f'<rect class="pc-hit" x="{x_of(i) - slot / 2:.1f}" '
+                     f'y="{g["top"]:.0f}" width="{slot:.1f}" '
+                     f'height="{g["vol_bot"] - g["top"]:.0f}">'
+                     f'<title>{escape(tip)}</title></rect>')
+
+    (i0, f0), (i1, l1) = pts_ws[0], pts_ws[-1]
+    # Lifted well clear: the label is right-anchored at the same x as the final
+    # point, so it extends back OVER the line it belongs to.
+    parts.append(f'<text class="pc-end" x="{g["w"] - g["pad_r"]:.0f}" '
+                 f'y="{max(g["top"] + 9, y_of(l1) - 13):.1f}" text-anchor="end">'
+                 f'{escape(_money0(l1))}</text>')
+
+    aria = (f"Dealernet wholesale case price, {months[i0]:%b %Y} {_money0(f0)} to "
+            f"{months[i1]:%b %Y} {_money0(l1)}, "
+            f"{len(pts_ws)} of {n} months with offers")
+    return (f'<svg class="pchart" viewBox="0 0 {g["w"]} {g["h"]}" role="img" '
+            f'aria-label="{escape(aria)}"><title>{escape(aria)}</title>'
+            + "".join(parts) + "</svg>")
+
+
+def _pc_legend() -> str:
+    items = (
+        ('dot-line', f"Wholesale ({int(tx.WHOLESALE_FACTOR * 100)}%)"),
+        ('dot-raw', "DN avg (100%)"),
+        ('dot-cost', "Unit cost / case"),
+        ('dot-vol', "Offers per month"),
+    )
+    return ('<div class="legend" title="' + escape(TIP_PRICE_HISTORY) + '">'
+            + "".join(f'<div class="legend-item"><div class="legend-dot {c}"></div>'
+                      f'{escape(t)}</div>' for c, t in items)
+            + '<span class="info-tip">&#9432;</span></div>')
+
+
+def detail_chart_html(hist, *, unit_cost, as_of=None, error=None,
+                      mapped: bool = True) -> str:
+    """The price-history section of the SKU Snapshot.
+
+    ``hist`` is ``(months, prices, counts)`` from data.load_sku_price_history, or
+    None. Every branch returns a section, never an empty string: a reader who
+    clicked a row is owed an explanation of why there is no line.
+    """
+    def head(window: int) -> str:
+        # The window is the one actually DRAWN, which is not the query depth: the
+        # loader trims leading months with no offers. A title reading "36 months"
+        # above a 12-month axis is the kind of small lie that costs a reader trust
+        # in every other number on the panel.
+        return ('<div class="detail-chart">'
+                '<div class="detail-chart-title">Dealernet case <b>offer</b> price'
+                f' &#183; last {window} months'
+                f'<span class="info-tip" title="{escape(TIP_PRICE_HISTORY)}">'
+                '&#9432;</span></div>')
+
+    def shell(msg: str) -> str:
+        return (head(queries.DETAIL_MONTHS)
+                + f'<div class="pchart-empty">{escape(msg)}</div></div>')
+
+    if error is not None:
+        return shell(f"Price history unavailable ({type(error).__name__}). "
+                     "Hit ↻ Refresh to retry.")
+    if not mapped:
+        return shell("No Dealernet product is mapped to this SKU, so it has no "
+                     "offer history.")
+    if not hist or not hist[0]:
+        return shell(f"No Dealernet case offers in the last "
+                     f"{queries.DETAIL_MONTHS} months.")
+
+    months, prices, counts = hist
+    svg = _price_history_svg(months, prices, counts, unit_cost=unit_cost)
+    if not svg:
+        return shell(f"No Dealernet case offers in the last "
+                     f"{queries.DETAIL_MONTHS} months.")
+
+    priced = [i for i, v in enumerate(prices) if v is not None and not pd.isna(v)]
+    thin = sum(1 for i in priced if counts[i] == 1)
+
+    notes = []
+    if len(priced) == 1:
+        notes.append(f"<em>1 month with offers</em> in this window &#8212; a point, "
+                     f"not a trend.")
+    else:
+        notes.append(f"<em>{len(priced)} of {len(months)} months</em> carry case "
+                     f"offers.")
+    if thin:
+        notes.append(f"<em>{thin} of {len(priced)}</em> priced months rest on a "
+                     f"single offer, drawn as a hollow point.")
+    notes.append("The panel's DN Price / Case is the <em>all-time</em> average over "
+                 "every case offer, so it will not equal this line's last point.")
+    notes.append("Unit cost is the snapshot's per-case cost &#8212; a flat reference, "
+                 "not a cost history.")
+    notes.append(f"Window ends with the As-of month ({as_of:%b %Y})."
+                 if as_of is not None else "The current month is partial.")
+
+    return (head(len(months)) + _pc_legend() + svg
+            + '<div class="pchart-note">' + " ".join(notes) + "</div></div>")
 
 
 def _text_cell(key: str):
@@ -1333,6 +1711,14 @@ TIP_PRICE_TREND = (
     "As Of month. Green = up and red = down, comparing the first and last months with "
     "offers. Dotted segments = months with no Dealernet case offers. Per-case price, so changes in "
     "on-hand quantity do not affect it."
+)
+TIP_PRICE_HISTORY = (
+    "Monthly average Dealernet case OFFER price for the Dealernet product matched to "
+    "this SKU. Asks (For Sale) and bids (Wanted) together, averaged per month - these "
+    "are offers, not settled sales. The green line is the wholesale (80%) basis every "
+    "headline figure on this dashboard uses; the gray line is the raw 100% average. "
+    "Dotted segments are months with no case offers, never a price of zero. Per-case "
+    "price, so changes in on-hand quantity do not affect it."
 )
 TIP_INV_VALUE = (
     "Inventory Valuation: Oracle book value, i.e. what the vault cost (on-hand cases x "
@@ -1483,15 +1869,24 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
             + "</tbody><tfoot>" + foot + "</tfoot></table></div>")
 
 
-def detail_panel_html(row) -> str:
+def detail_panel_html(row, *, hist=None, hist_error=None, as_of=None) -> str:
     """Inline drill-down panel for one SKU.
 
     Carries every field the table dropped (Dealernet Name, Street Date, Brand,
     Pack Config, mapping, listings, DN Latest) plus both price bases: DN Price
-    and Market Value at 100%, next to their 80% (wholesale) counterparts.
+    and Market Value at 100%, next to their 80% (wholesale) counterparts, and
+    below them the price-history chart.
 
     An expanding panel rather than an overlay modal, matching the template (which
     has no true modals either).
+
+    The chart is the panel's THIRD child, inside the same returned string and the
+    same element. That is deliberate: the reserved viewport comes from
+    ``:has(.detail-panel) { min-height: 100vh }`` on the element's CONTAINER, so a
+    chart emitted as a second st element would land a full screen below the panel
+    the scroll anchor just delivered the reader to. ``hist`` is None for an
+    unmapped SKU as well as a failed query - the two are told apart by
+    ``mapping_status``, so the reader is never shown the wrong reason.
     """
     def cell(label: str, value: str, color: str | None = None) -> str:
         style = f' style="color:{color}"' if color else ""
@@ -1540,5 +1935,9 @@ def detail_panel_html(row) -> str:
         + cell("Markup Multiple", tx.fmt_mult(row["markup_multiple"]))
         + cell("DN Listings", listings)
         + cell("DN Latest", date_or_null("dn_latest_date"))
-        + "</div></div>"
+        + "</div>"
+        + detail_chart_html(hist, unit_cost=row.get("unit_cost_per_case"),
+                            as_of=as_of, error=hist_error,
+                            mapped=row.get("mapping_status") == "Mapped")
+        + "</div>"
     )

@@ -85,6 +85,8 @@ ss.setdefault("sort_dir", "↓ Desc")
 ss.setdefault("_sort_dir_last", ss["sort_dir"])
 ss.setdefault("selected_item", "—")
 ss.setdefault("rows", 25)
+# Bumped by a row click to arm the drill-down scroll anchor (see the bottom).
+ss.setdefault("_scroll_seq", 0)
 
 # A header click cannot write sort_col / sort_dir where it is read: both widgets
 # already exist by then. The click is stashed in _pending_sort and applied HERE,
@@ -382,10 +384,18 @@ if (sort_click and sort_click in style.COLUMN_BY_KEY
     # Applied at the top of the next run; the rerun fires at the end of the script.
     ss["_pending_sort"] = (sort_click, new_dir)
 
-# A row click opens the drill-down; re-clicking the open row closes it.
+# A row click opens the drill-down; re-clicking the open row closes it. Opening
+# one also arms the scroll anchor below, so the panel - which sits past the table,
+# the captions and the selectbox - is brought into view rather than opening off
+# screen. Plain (non-widget) keys, so this st.rerun() cannot drop them; the
+# counter makes every click a NEW value, which is what reaches the component JS
+# when a second row is clicked while the flag is already set.
 item_options = ["—"] + view["item_number"].astype(str).tolist()
 if clicked is not None and clicked in set(item_options):
     ss["selected_item"] = "—" if clicked == ss["selected_item"] else clicked
+    if ss["selected_item"] != "—":
+        ss["_scroll_detail"] = True
+        ss["_scroll_seq"] += 1
     st.rerun()
 
 # The selection is OWNED by this selectbox, with the table click as a second
@@ -400,7 +410,31 @@ st.selectbox("Drill into SKU", item_options, key="selected_item",
 if ss["selected_item"] != "—":
     match = view[view["item_number"].astype(str) == ss["selected_item"]]
     if not match.empty:
-        style.render(style.detail_panel_html(match.iloc[0]))
+        detail_row = match.iloc[0]
+        # The panel's price-history chart, fetched per SKU and cached per product.
+        # Degraded exactly like the Price Trend column above: a failed query costs
+        # the chart and the other 18 cells still render, with the reason shown IN
+        # the panel rather than as a page caption that scrolls away from it.
+        detail_hist, detail_hist_err = None, None
+        _pid = detail_row.get("dn_product_id")
+        if _pid is not None and not pd.isna(_pid):
+            try:
+                detail_hist = data.load_sku_price_history(int(_pid), as_of)
+            except Exception as exc:  # noqa: BLE001 - degrade the chart, not the panel
+                detail_hist_err = exc
+        # Mounted BEFORE the panel: it scrolls to its own position, just above it.
+        # .pop makes the flag one-shot, so only the run caused by the row click
+        # scrolls and later reruns leave the page where the reader put it.
+        interactive.scroll_anchor(key="detail_anchor",
+                                  scroll=bool(ss.pop("_scroll_detail", False)),
+                                  nonce=str(ss["_scroll_seq"]))
+        # raw=True is REQUIRED: the panel now contains an <svg>, and st.html's
+        # DOMPurify drops svg WITH its children, so the chart would vanish with no
+        # error at all. See style.render's docstring.
+        style.render(style.detail_panel_html(detail_row, hist=detail_hist,
+                                             hist_error=detail_hist_err,
+                                             as_of=as_of),
+                     raw=True)
 
 # A chart pick reruns HERE, after every widget has been drawn, not where it was
 # clicked. st.rerun() counts as a finished run, so Streamlit then drops the state

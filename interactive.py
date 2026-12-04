@@ -145,3 +145,58 @@ def chart(html: str, *, key: str) -> str | None:
     # Strip the "#time.counter" suffix added in JS. rsplit, so a "#" inside a
     # label could never truncate it.
     return raw.rsplit("#", 1)[0] if isinstance(raw, str) else None
+
+
+# ── drill-down scroll anchor ─────────────────────────────────────────────────
+# A write-only component: no CSS, no triggers, and an empty host div, so it adds
+# effectively no height to the page. It is mounted immediately BEFORE the
+# drill-down panel and scrolls to its OWN position, because the panel is a
+# separate st.html element that this component's shadow root cannot reach.
+_SCROLL_JS = """
+export default function ({ data, parentElement }) {
+  if (!data.scroll) return;
+  // parentElement is the component's SHADOW ROOT, not an element: it has no
+  // geometry and no scrollIntoView. Its .host is the element on the page.
+  const host = parentElement.host || parentElement;
+  // Streamlit scrolls <main>, not the window, and its 53px header floats OVER the
+  // top of that scroll area - so scroll the container by hand with room left for
+  // the header rather than calling scrollIntoView, whose scroll-margin Chrome
+  // ignores on a zero-height target like this one.
+  const HEADER_PX = 65;
+  const scroller = (() => {
+    for (let el = host.parentElement; el; el = el.parentElement) {
+      const oy = getComputedStyle(el).overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight) return el;
+    }
+    return document.scrollingElement || document.documentElement;
+  })();
+  // Scrolled TWICE on purpose. The first pass (~80ms, as in the table hook above)
+  // fires as soon as layout settles; at that point the panel below may not have
+  // been laid out yet, so the container is still short and the browser clamps the
+  // scroll early. The second pass, once the panel has height, lands it properly.
+  const go = () => {
+    const top = scroller.scrollTop + host.getBoundingClientRect().top
+                - scroller.getBoundingClientRect().top - HEADER_PX;
+    scroller.scrollTo({ top, behavior: 'smooth' });
+  };
+  setTimeout(go, 80);
+  setTimeout(go, 400);
+}
+"""
+
+_scroll_renderer = st.components.v2.component("vault_scroll",
+                                              html='<div class="mount"></div>',
+                                              js=_SCROLL_JS)
+
+
+def scroll_anchor(*, key: str, scroll: bool, nonce: str = "") -> None:
+    """Scroll the page to this point when ``scroll`` is True.
+
+    ``scroll`` is the one-shot guard: it keeps an ordinary re-mount (the panel
+    opened from the dropdown, or any later rerun with it still open) from yanking
+    the page. ``nonce`` must CHANGE on every click that should scroll — the JS
+    re-runs only when ``data`` changes, so a second click while the flag is
+    already True would otherwise be swallowed as "no change", the same reason the
+    sort trigger carries a counter suffix.
+    """
+    _scroll_renderer(key=key, data={"scroll": scroll, "nonce": nonce})

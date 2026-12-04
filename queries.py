@@ -293,6 +293,12 @@ SELECT
     dp.dn_latest_date,
     dp.year_priority,
 
+    -- Internal key only: the Dealernet product the row's price came from, so the
+    -- drill-down's price history can query the offer feed directly instead of
+    -- re-running the whole _DN_CTES mapping block per click. Not a display column
+    -- (absent from style.GROUPS) and not in transforms._EXPORT_COLS.
+    dp.product_id                                               AS dn_product_id,
+
     CASE dp.year_priority
         WHEN 0 THEN 'UPC Match'
         WHEN 1 THEN 'Exact Year'
@@ -408,19 +414,35 @@ ORDER BY 1, 2
 TREND_MONTHS = 12
 
 
-def trend_months(as_of: date | None = None) -> list[date]:
-    """The trend window's month starts, oldest first, ending in the As-of month.
+def _month_window(n: int, as_of: date | None = None) -> list[date]:
+    """The month starts of an ``n``-month window, oldest first, ending at ``as_of``.
 
-    Live (None) ends in the current calendar month, so the last point covers a
-    partial month.
+    Live (None) ends in the current calendar month, so the last slot covers a
+    partial month. Shared by the table's 12-month sparkline and the drill-down's
+    deeper window, so the two can never disagree about where a month begins.
     """
     end = as_of if as_of is not None else date.today()
     y, m = end.year, end.month
     out = []
-    for _ in range(TREND_MONTHS):
+    for _ in range(n):
         out.append(date(y, m, 1))
         y, m = (y, m - 1) if m > 1 else (y - 1, 12)
     return out[::-1]
+
+
+def trend_months(as_of: date | None = None) -> list[date]:
+    """The sparkline window's month starts, oldest first, ending in the As-of month."""
+    return _month_window(TREND_MONTHS, as_of)
+
+
+def _window_end(months: list[date], as_of: date | None) -> date:
+    """The exclusive upper date bound for a window ending with ``months[-1]``."""
+    last = months[-1]
+    end = date(last.year + (last.month == 12), last.month % 12 + 1, 1)
+    if as_of is not None:
+        # Past snapshot: stop at the month-end itself (exclusive bound = next day).
+        end = min(end, date.fromordinal(as_of.toordinal() + 1))
+    return end
 
 
 def dn_price_history_sql(as_of: date | None = None) -> str:
@@ -428,11 +450,75 @@ def dn_price_history_sql(as_of: date | None = None) -> str:
     if as_of is not None and not isinstance(as_of, date):
         raise TypeError(f"as_of must be a date, got {type(as_of).__name__}")
     months = trend_months(as_of)
-    last = months[-1]
-    window_end = date(last.year + (last.month == 12), last.month % 12 + 1, 1)
-    if as_of is not None:
-        # Past snapshot: stop at the month-end itself (exclusive bound = next day).
-        window_end = min(window_end, date.fromordinal(as_of.toordinal() + 1))
     return (DN_PRICE_HISTORY_SQL
             .replace("{window_start}", months[0].isoformat())
-            .replace("{window_end}", window_end.isoformat()))
+            .replace("{window_end}", _window_end(months, as_of).isoformat()))
+
+
+# ── Drill-down price history (the SKU Snapshot's in-depth chart) ──────────────
+# The SAME measure as DN_PRICE_HISTORY_SQL - monthly average Dealernet CASE offer
+# price - but for ONE Dealernet product and over a much deeper window, and it keeps
+# the offer count per month, which the sparkline loader throws away.
+#
+# Deliberately NOT built on _DN_CTES. INVENTORY_SQL now carries dn_product_id (the
+# product dn_prices_deduped picked for the row), so this is a single-table scan on
+# an indexed id instead of re-running the UPC flatten + attribute join + dedupe over
+# the whole offer table on every row click. It therefore cannot drift to a different
+# Dealernet product than the row it sits in.
+#
+# BOXES_PER_CASE > 1 and AVG(PRICE) MUST match _DN_CTES.dn_offers exactly, or the
+# chart's last point will not reconcile with the panel's DN Price / Case cell.
+#
+# {product_id} is an integer rendered from int() only, and {window_start} /
+# {window_end} are ISO dates from datetime.date only - see detail_price_history_sql.
+# The end bound is exclusive.
+DETAIL_PRICE_HISTORY_SQL = """
+SELECT
+    DATE_TRUNC('month', TRANSACTION_DATE_ET)::DATE   AS month_start,
+    AVG(PRICE)                                       AS case_price,
+    COUNT(*)                                         AS n_offers
+FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API
+WHERE PRODUCT_ID = {product_id}
+  AND BOXES_PER_CASE > 1
+  AND TRANSACTION_DATE_ET >= '{window_start}'
+  AND TRANSACTION_DATE_ET <  '{window_end}'
+GROUP BY 1
+ORDER BY 1
+"""
+
+# Three years. The feed is sparse - the median SKU has offers in only 3 of any 12
+# months - so a 12-month window leaves most SKUs with too few points to read as a
+# series. 36 months is what turns those into a line; monthly stays the grain because
+# weekly would be emptier still.
+DETAIL_MONTHS = 36
+
+
+def detail_months(as_of: date | None = None) -> list[date]:
+    """The drill-down window's month starts, oldest first, ending at ``as_of``."""
+    return _month_window(DETAIL_MONTHS, as_of)
+
+
+def detail_price_history_sql(product_id, as_of: date | None = None) -> str:
+    """``DETAIL_PRICE_HISTORY_SQL`` for one product over the drill-down window.
+
+    ``product_id`` is coerced through ``int()`` and the COERCED value is what is
+    interpolated, so nothing else can reach the statement. (Bind parameters are
+    avoided repo-wide: the pyformat paramstyle chokes on the ``LIKE '%-CSE'``
+    patterns in INVENTORY_SQL.) ``as_of`` is validated as a real ``date`` and
+    rendered via isoformat(), exactly as ``inventory_sql`` does.
+    """
+    try:
+        pid = int(product_id)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"product_id must be an integer, got {product_id!r}") from exc
+    # int() of a float truncates silently, which would query a DIFFERENT product
+    # rather than fail. A product id is never fractional, so reject it outright.
+    if pid != product_id and not isinstance(product_id, str):
+        raise TypeError(f"product_id must be a whole number, got {product_id!r}")
+    if as_of is not None and not isinstance(as_of, date):
+        raise TypeError(f"as_of must be a date, got {type(as_of).__name__}")
+    months = detail_months(as_of)
+    return (DETAIL_PRICE_HISTORY_SQL
+            .replace("{product_id}", str(pid))
+            .replace("{window_start}", months[0].isoformat())
+            .replace("{window_end}", _window_end(months, as_of).isoformat()))

@@ -19,7 +19,8 @@ HTML disagree on how something looks, the HTML is right.
 | Aging composition | Two donuts — cases and inventory value, by aging bucket |
 | Inventory by brand | Two sorted bar charts — cases and inventory value, by brand bucket |
 | Product detail | 15 columns: the product name plus 4 banded groups (Identity, Inventory, Pricing, Margin), sortable, with a footer total row |
-| Drill-down | Click any row for the SKU Snapshot: every field the table drops (Dealernet name, street date, brand, pack config, mapping, listings, DN Latest) plus DN Price and Market Value at both 100% and 80% |
+| Drill-down | Click any row for the SKU Snapshot: every field the table drops (Dealernet name, street date, brand, pack config, mapping, listings, DN Latest), DN Price and Market Value at both 100% and 80%, and a 36-month price history chart |
+| Price history | In the SKU Snapshot: monthly Dealernet case **offer** price over 36 months — the wholesale (80%) line in front, the raw 100% behind it, a dashed unit-cost reference and a per-month offer-count strip. Months with no offers are gaps, never zeros; a month backed by a single offer is drawn as a hollow point |
 
 Filters: a mapping toggle (ALL / MAPPED / NO PRICE), free-text search over
 product name and item number, and five dropdowns (brand bucket, aging bucket,
@@ -36,12 +37,20 @@ bucket with the pick highlighted while the rest of the page narrows.
 (display box) are separate SKUs. `item_key` is `ITEM_NUMBER` with that suffix
 stripped; both rows share one Dealernet price and sparkline through it.
 
-**Snapshot, not a time series.** `ORACLE_DATA_PROD.VAULT_INV.VAULT_INVENTORY_V`
-is an SCD2 view and the query pins `END_DATE = '4712-12-31'` (the currently-open
-record). There is **no as-of dimension**, so there is no period selector and the
-header cannot honestly say "AS OF September". It says `LIVE SNAPSHOT` and pairs
-that with a `DATA PULLED` stamp — relative age, with the absolute timestamp on
-hover.
+**Inventory is a snapshot; price is a time series.**
+`ORACLE_DATA_PROD.VAULT_INV.VAULT_INVENTORY_V` is an SCD2 view keeping 18 monthly
+versions. Live (the default) pins `END_DATE = '4712-12-31'`, the currently-open
+record, and the header reads `LIVE SNAPSHOT` beside a `DATA PULLED` stamp —
+relative age, absolute timestamp on hover. The **As of** picker pins the version
+open on a chosen month-end instead.
+
+Inventory therefore moves only in month-end steps, while Dealernet offers carry a
+per-trade timestamp and are the one true time series here: that is what the table's
+12-month sparkline and the drill-down's 36-month chart plot. The two dimensions are
+independent, and one caveat follows from that — picking a past As-of re-pins the
+inventory and moves the chart's window, but the panel's headline
+`dealernet_price_per_case` stays the **all-time** average, so it will not equal the
+chart's last point.
 
 **Dealernet prices** come from the offer feed
 `DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API`, joined on
@@ -61,8 +70,12 @@ average **case** offer price (`BOXES_PER_CASE > 1`), asks (*For Sale*) and bids
    stripped for this join; `v2`+ stay, since the mapping names them.
 
 The lowest tier wins, then the product with the most listings.
-`year_match_type` surfaces the tier in the export. The Price Trend sparkline
-buckets the same product's case offers by ET month.
+`year_match_type` surfaces the tier in the export. The Price Trend sparkline and
+the drill-down's price-history chart both bucket the same product's case offers by
+ET month, so neither can plot a different Dealernet product than the row it sits
+in: `INVENTORY_SQL` carries the resolved `PRODUCT_ID` as `dn_product_id`, and the
+drill-down queries the offer feed on that id directly rather than re-resolving the
+mapping.
 
 **The 0.8 wholesale factor.** Every value the dashboard headlines is on the
 wholesale (80%) basis. The factor is `transforms.WHOLESALE_FACTOR`, mirrored by
@@ -333,12 +346,12 @@ app dies on first import, so confirm the artifact list after adding a module.
 
 | File | Role |
 |---|---|
-| `streamlit_app.py` | Layout, session state, filters, table round-trip, drill-down, export |
-| `queries.py` | The single SQL statement |
-| `data.py` | `st.connection` wiring (local / SiS / SPCS) + the cached loader |
+| `streamlit_app.py` | Layout, session state, filters, table round-trip, drill-down (incl. the per-SKU price-history fetch), export |
+| `queries.py` | The inventory statement, the 12-month sparkline history and the per-SKU 36-month drill-down history |
+| `data.py` | `st.connection` wiring (local / SiS / SPCS) + the cached loaders (inventory, sparkline history, per-SKU price history) |
 | `transforms.py` | Formatters, filtering, KPI and chart aggregation, export shaping |
-| `style.py` | Scoped CSS, chrome builders, inline-SVG charts, table + panel HTML |
-| `interactive.py` | Clickable + sortable table via `st.components.v2` |
+| `style.py` | Scoped CSS, chrome builders, inline-SVG charts (donuts, bars, sparkline, drill-down price history), table + panel HTML |
+| `interactive.py` | Clickable + sortable table, click-to-filter charts, and the drill-down scroll anchor, via `st.components.v2` |
 | `snowflake.yml` | Deployment manifest (container runtime) |
 | `.streamlit/config.toml` | Theme tokens matching the HTML palette |
 | `vault_inventory_dashboard.html` | Design reference — the authority on appearance |
