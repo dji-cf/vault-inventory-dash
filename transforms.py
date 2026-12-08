@@ -355,6 +355,36 @@ def apply_filters(df: pd.DataFrame, *, mapping: str = "A", search: str = "",
     return out
 
 
+# ── sorting ───────────────────────────────────────────────────────────────────
+def sort_view(df: pd.DataFrame, col: str, ascending: bool) -> pd.DataFrame:
+    """``df`` ordered by ``col``: the product table's row order.
+
+    Nulls sort LAST whichever direction the column is going - an unpriced SKU is
+    not "the cheapest", which is what na_position would otherwise imply on an
+    ascending price sort. Mergesort is stable, so ties keep ``df``'s own order
+    in BOTH directions.
+    """
+    return df.sort_values(col, ascending=ascending, na_position="last", kind="mergesort")
+
+
+def sort_ranks(df: pd.DataFrame, cols) -> dict[str, list[int | None]]:
+    """Per column, every row's rank in ascending order, in ``df``'s row order.
+
+    Equal values share a rank and a null has none (``None``). This is what lets
+    the browser re-order the table the instant a header is clicked: ordering the
+    rows by rank (reversed for descending), nulls last, ties by original
+    position, reproduces ``sort_view`` exactly, with no value parsing and no
+    type-specific comparison in JavaScript.
+    """
+    out: dict[str, list[int | None]] = {}
+    for col in cols:
+        # sort=True numbers the distinct values in the same order sort_values
+        # puts them in (category order for the aging bucket); a null is -1.
+        codes, _uniques = pd.factorize(df[col], sort=True)
+        out[col] = [None if c < 0 else int(c) for c in codes]
+    return out
+
+
 # ── aggregation ───────────────────────────────────────────────────────────────
 def _dcount(df: pd.DataFrame, col: str) -> int:
     return int(df[col].dropna().nunique())

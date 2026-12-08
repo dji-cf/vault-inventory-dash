@@ -420,16 +420,53 @@ app dies on first import, so confirm the artifact list after adding a module.
 - **No app logs.** There is no `SYSTEM$GET_SERVICE_LOGS` for a STREAMLIT object
   and no restart or scale knob. Redeploy with `--replace` to pick up changes.
 
+## Speed: what keeps a click from waiting
+
+Measured 2026-12-08 on ANALYTICS_WAREHOUSE (X-Small): the inventory statement
+takes 12-34 s, and about three quarters of that is **compile** time (9-25 s; the
+views behind it), not execution, so a bigger warehouse would barely help.
+Everything below exists to keep that cost away from a click.
+
+- **A click never waits on a refresh.** `data._SwrCache` serves a snapshot for
+  2 h (`_FRESH_FOR`). After that it is *still served at once* while one
+  background thread re-pulls it, and the next rerun shows the new pull. Only a
+  snapshot older than 12 h (`_MAX_STALE`), a cold start, a new As-of date or
+  ↻ Refresh blocks on Snowflake. The header's *Data Pulled* stamp is the
+  snapshot's own pull time, so an older snapshot never reads as new.
+- **Two statements per snapshot, not three plus one per row click.** The price
+  history is one single-table scan keyed on the `dn_product_id` the inventory
+  statement already returns. It feeds the 12-month sparkline *and* the 36-month
+  drill-down chart, so opening a row is a lookup. On a cold start the snapshot is
+  pulled alongside the As-of date list.
+- **Header sort happens in the browser.** The table is sent with every sortable
+  column's ranks (`transforms.sort_ranks`), and the component re-orders its own
+  rows on click, then tells Python, whose render confirms the same order.
+  A new sortable column needs nothing extra. The JS comparator must stay in step
+  with `transforms.sort_view`; `tests/test_fast_paths.py` holds the two together.
+- **One script run per click.** Table and chart clicks are applied in the
+  component's `on_<trigger>_change` callback, which runs before the script body
+  and can therefore write a widget's key. The stash-then-`st.rerun()` route is
+  kept as a fallback for a click the callback could not read.
+- **The Excel export is cached** on the content of the filtered rows, so a sort,
+  a row pick or a toggle does not rebuild the workbook.
+- **Shared snapshots are read-only.** The cache hands every session the same
+  objects; `load_inventory` returns a copy of the frame for that reason.
+
+The remaining cold-start wait is the inventory statement's compile time. The
+fix for that is outside the app: materialise the statement into a table on a
+schedule and select from it.
+
 ## Files
 
 | File | Role |
 |---|---|
-| `streamlit_app.py` | Layout, session state, filters, table round-trip, drill-down (incl. the per-SKU price-history fetch), export |
-| `queries.py` | The inventory statement, the 12-month sparkline history and the per-SKU 36-month drill-down history |
-| `data.py` | `st.connection` wiring (local / SiS / SPCS) + the cached loaders (inventory, sparkline history, per-SKU price history) |
-| `transforms.py` | Formatters, filtering, KPI and chart aggregation, export shaping |
+| `streamlit_app.py` | Layout, session state, filters, click callbacks, drill-down, export |
+| `queries.py` | The inventory statement and the 36-month price-history statement (the sparkline is its last 12 months) |
+| `data.py` | `st.connection` wiring (local / SiS / SPCS) + the snapshot cache and its loaders (inventory, sparkline history, per-SKU price history) |
+| `transforms.py` | Formatters, filtering, sorting, KPI and chart aggregation, export shaping |
 | `style.py` | Scoped CSS, chrome builders, inline-SVG charts (donuts, bars, sparkline, drill-down price history), table + panel HTML |
 | `interactive.py` | Clickable + sortable table, click-to-filter charts, and the drill-down scroll anchor, via `st.components.v2` |
+| `tests/test_fast_paths.py` | Checks for the snapshot cache, the in-browser sort order and the price-history reshaping: `.venv/bin/python -m unittest discover tests` (no Snowflake needed) |
 | `snowflake.yml` | Deployment manifest (container runtime) |
 | `.streamlit/config.toml` | Theme tokens matching the HTML palette |
 | `vault_inventory_dashboard.html` | Design reference — the authority on appearance |

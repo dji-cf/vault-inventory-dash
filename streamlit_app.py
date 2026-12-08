@@ -23,6 +23,9 @@ Two intentional departures from the template, both flagged in its own comments:
 """
 from __future__ import annotations
 
+from datetime import date
+from functools import partial
+
 import pandas as pd
 import streamlit as st
 
@@ -48,6 +51,11 @@ ss = st.session_state
 # month-end that pins the SCD2 version open on that day. Resolved BEFORE the
 # load because it chooses which snapshot to pull.
 _LIVE = "Live"
+# Start pulling the snapshot this run is about to ask for while the date list
+# loads, so on a cold start the two Snowflake statements run side by side rather
+# than back to back. On every other run the snapshot is fresh and this does nothing.
+_wanted = ss.get("as_of", _LIVE)
+data.warm(_wanted if isinstance(_wanted, date) else None)
 ASOF_OPTS = [_LIVE] + data.load_snapshot_dates()
 ss.setdefault("as_of", _LIVE)
 if ss["as_of"] not in ASOF_OPTS:
@@ -61,9 +69,10 @@ if df_all.empty:
     st.stop()
 df_all, hidden_empty = tx.drop_empty_skus(df_all)
 
-# Price Trend sparkline: (months, prices) per SKU from a separate, cached
-# query. If it fails, the dashboard still renders and every trend cell reads
-# "Insufficient price history" rather than taking the table down with it.
+# Price Trend sparkline: (months, prices) per SKU. The history is pulled with
+# the inventory snapshot, by its own statement; if that statement failed, the
+# dashboard still renders and every trend cell reads "Insufficient price
+# history" rather than taking the table down with it.
 try:
     _price_hist = data.load_dn_price_history(as_of)
     trend_error = None
@@ -95,25 +104,92 @@ ss.setdefault("rows", 25)
 # Bumped by a row click to arm the drill-down scroll anchor (see the bottom).
 ss.setdefault("_scroll_seq", 0)
 
-# A header click cannot write sort_col / sort_dir where it is read: both widgets
-# already exist by then. The click is stashed in _pending_sort and applied HERE,
-# before any widget is built (same pattern as _pending_pick below).
-_ps = ss.pop("_pending_sort", None)
-if _ps is not None:
-    ss["sort_col"], ss["sort_dir"] = _ps
+# ── clicks on the table and the charts ───────────────────────────────────────
+# A click must change a widget's session key (the sort controls, a filter
+# dropdown, the drill-down selectbox), and a widget's key can only be written
+# BEFORE that widget is built. A component's on_<trigger>_change callback runs
+# before the script body, so that is where each click is applied: the widgets
+# then read the new value in the same run, and the click costs ONE script run.
+#
+# The older route is kept underneath as a fallback, for a click whose value a
+# callback could not read (interactive.fired returns None): the script body gets
+# the click from the component's return value, stashes it in a plain _pending_*
+# key, and the run ends in a rerun that applies it at the top, here. Two runs
+# instead of one, but the click is never lost.
+_ASC, _DESC = "↑ Asc", "↓ Desc"
+
+
+def _sort_state(request: tuple[str, bool] | None) -> tuple[str, str] | None:
+    """A header click as the ``(sort_col, sort_dir)`` widget values, if sortable."""
+    if request is None:
+        return None
+    col, ascending = request
+    spec = style.COLUMN_BY_KEY.get(col)
+    if spec is None or not spec["sortable"]:
+        return None
+    return col, (_ASC if ascending else _DESC)
+
+
+def _set_sort(state: tuple[str, str]) -> None:
+    ss["sort_col"], ss["sort_dir"] = state
     ss["_sort_dir_last"] = ss["sort_dir"]
 
-# A chart click cannot write its filter where it is read: by then that filter's
-# selectbox has been built, and writing a widget's key after it exists raises
-# StreamlitWidgetAlreadyInstantiatedError. So _chart() stashes the pick in this
-# plain key, the run ends in a rerun, and the pick is applied HERE, before any
-# widget exists, as a toggle: picking the active label clears it, and a second
-# brand replaces the first. It lands before the reset loop below, so a label
-# that is not a valid option is still blanked there.
+
+def _toggle_filter(fkey: str, label: str) -> None:
+    """A chart pick: the active label clears the filter, any other replaces it.
+
+    Applied before the reset loop below, so a label that is not a valid option
+    is still blanked there.
+    """
+    ss[fkey] = "" if ss.get(fkey, "") == label else label
+
+
+def _toggle_row(item: str) -> None:
+    """A row pick: open the drill-down, or close it when the row is the open one.
+
+    Opening also arms the scroll anchor, so the panel - which sits past the
+    table, the captions and the selectbox - is brought into view rather than
+    opening off screen. Plain (non-widget) keys, and the counter makes every
+    click a NEW value, which is what reaches the component JS when a second row
+    is clicked while the flag is already set.
+    """
+    ss["selected_item"] = "—" if item == ss.get("selected_item") else item
+    if ss["selected_item"] != "—":
+        ss["_scroll_detail"] = True
+        ss["_scroll_seq"] = ss.get("_scroll_seq", 0) + 1
+
+
+def _on_sort() -> None:
+    raw = interactive.fired("product_tbl", "sort")
+    state = _sort_state(interactive.sort_request(raw)) if raw else None
+    if state is not None:
+        _set_sort(state)
+
+
+def _on_select() -> None:
+    raw = interactive.fired("product_tbl", "select")
+    if raw:
+        _toggle_row(interactive.row_key(raw))
+
+
+def _on_pick(chart_key: str, fkey: str) -> None:
+    raw = interactive.fired(chart_key, "pick")
+    if raw:
+        _toggle_filter(fkey, interactive.pick_label(raw))
+
+
+# The fallback route's second half: a click stashed by the previous run.
+_ps = ss.pop("_pending_sort", None)
+if _ps is not None:
+    _set_sort(_ps)
 _pp = ss.pop("_pending_pick", None)
 if _pp is not None:
-    _fkey, _label = _pp
-    ss[_fkey] = "" if ss[_fkey] == _label else _label
+    _toggle_filter(*_pp)
+
+# A row pick is applied in its callback, before this run has a table to check it
+# against, so the check happens here: only a SKU in the snapshot can be open.
+if ss["selected_item"] != "—" and ss["selected_item"] not in set(df_all["item_number"].astype(str)):
+    ss["selected_item"] = "—"
 
 OPTIONS = tx.filter_options(df_all)
 
@@ -148,11 +224,13 @@ def _clear_filters() -> None:
 def _chart(html: str, *, key: str, fkey: str) -> None:
     """Mount one click-to-filter chart; a click becomes filter ``fkey``.
 
-    The pick is stashed in ``_pending_pick`` and applied at the top of the next
-    run (see above), never written to ``fkey`` here. The rerun that applies it
-    fires at the END of this run, not here: see the last lines of the script.
+    The click is applied by ``_on_pick`` before this run began. Only a click
+    that callback could not read comes back from ``interactive.chart``; it is
+    stashed in ``_pending_pick`` and applied at the top of the next run (see
+    above), never written to ``fkey`` here, and the rerun that applies it fires
+    at the END of this run: see the last lines of the script.
     """
-    pick = interactive.chart(html, key=key)
+    pick = interactive.chart(html, key=key, on_pick=partial(_on_pick, key, fkey))
     if pick is not None and pick in OPTIONS[fkey]:   # belt and braces
         ss["_pending_pick"] = (fkey, pick)
 
@@ -241,7 +319,7 @@ with map_slot:
     with m4:
         if st.button("↻ Refresh", key="refresh", width="stretch",
                      help="Clear cached data and re-query Snowflake"):
-            st.cache_data.clear()
+            data.clear_cache()
             st.rerun()
 
 with flt_slot:
@@ -365,7 +443,6 @@ with b2:
 style.render(style.section_label_html("Product Detail"))
 
 _SORT_LABELS = {k: h for k, h in style.SORT_OPTIONS}
-_ASC, _DESC = "↑ Asc", "↓ Desc"
 s1, s2, s3, s4 = st.columns([2, 1, 1, 1.2])
 s1.selectbox("Sort by", [k for k, _h in style.SORT_OPTIONS], key="sort_col",
              format_func=lambda k: _SORT_LABELS[k], label_visibility="collapsed",
@@ -376,30 +453,40 @@ s2.segmented_control("Direction", [_DESC, _ASC], key="sort_dir",
 s3.selectbox("Rows per view", ROWS_OPTS, key="rows", label_visibility="collapsed",
              help="Rows shown before the table scrolls")
 
-payload, ext, mime = tx.to_excel(tx.export_frame(flt), sheet_name=f"{_FILE_PREFIX}inventory")
+# The workbook is the single most expensive thing a rerun builds (about two
+# thirds of one), and a sort, a row pick or a toggle leaves its rows unchanged.
+# Cached on the export frame's CONTENT, so it is rebuilt only when the filtered
+# rows really are different, and can never be served for the wrong rows.
+@st.cache_data(show_spinner=False, max_entries=32)
+def _export(frame: pd.DataFrame, sheet_name: str) -> tuple[bytes, str, str]:
+    return tx.to_excel(frame, sheet_name=sheet_name)
+
+
+payload, ext, mime = _export(tx.export_frame(flt), f"{_FILE_PREFIX}inventory")
 _file_stamp = f"asof{as_of:%Y%m%d}" if as_of else f"{pulled_at:%Y%m%d}"
 s4.download_button(f"⬇ Export {ext.upper()}", payload, key="export",
                    file_name=f"{_FILE_PREFIX}vault_inventory_{_file_stamp}.{ext}",
                    mime=mime, width="stretch",
                    help="The filtered rows, with raw values rather than formatted text")
 
-# Sort in pandas. Nulls always sort LAST whichever direction the column is going
-# — an unpriced SKU is not "the cheapest", which is what na_position would
-# otherwise imply on an ascending price sort.
+# Sort in pandas (nulls last in either direction: see transforms.sort_view). The
+# table is also handed every sortable column's ranks, with which it re-orders its
+# own rows the instant a header is clicked; this render then confirms that order.
 sort_col = ss["sort_col"] if ss["sort_col"] in df_all.columns else "inventory_value"
 sort_asc = ss["sort_dir"] == _ASC
-view = flt.sort_values(sort_col, ascending=sort_asc,
-                       na_position="last", kind="mergesort")
+view = tx.sort_view(flt, sort_col, sort_asc)
 
 totals = tx.table_totals(flt)
 selected = None if ss["selected_item"] == "—" else ss["selected_item"]
 
 clicked, sort_click = interactive.table(
     style.product_table_html(view, totals, selected=selected,
-                             sort_col=sort_col, sort_asc=sort_asc),
+                             sort_col=sort_col, sort_asc=sort_asc, base=flt),
     key="product_tbl",
-    nonce=f"{sort_col}:{sort_asc}:{len(view)}",
+    ranks=tx.sort_ranks(flt, [k for k, _h in style.SORT_OPTIONS]),
+    sort_col=sort_col, sort_asc=sort_asc,
     max_height=_cap_px(ss["rows"]),
+    on_select=_on_select, on_sort=_on_sort,
 )
 if hidden_empty:
     st.caption(f"{hidden_empty} SKUs with 0 quantity and $0 cost are hidden.")
@@ -407,30 +494,22 @@ if trend_error is not None:
     st.caption(f"Price Trend unavailable: the Dealernet history query failed "
                f"({type(trend_error).__name__}). Hit Refresh to retry.")
 
-# A header click re-sorts; clicking the ACTIVE column flips direction, matching
-# the template's sortBy(). A fresh column starts ascending for text and
-# descending for numbers, which is the useful default in each case.
-if (sort_click and sort_click in style.COLUMN_BY_KEY
-        and style.COLUMN_BY_KEY[sort_click]["sortable"]):
-    if sort_click == sort_col:
-        new_dir = _DESC if sort_asc else _ASC
-    else:
-        new_dir = _ASC if style.COLUMN_BY_KEY[sort_click]["sort"] == "text" else _DESC
+# A header or row click was applied by _on_sort / _on_select before this run
+# began, so both of these are normally None. What follows is the fallback route
+# for a click its callback could not read. The header's direction rule (the
+# ACTIVE column flips; a fresh column starts ascending for text and descending
+# for numbers, matching the template's sortBy()) lives with the click, in the
+# table component, which sends the column AND the direction it chose.
+_sort_state_clicked = _sort_state(sort_click)
+if _sort_state_clicked is not None:
     # Applied at the top of the next run; the rerun fires at the end of the script.
-    ss["_pending_sort"] = (sort_click, new_dir)
+    ss["_pending_sort"] = _sort_state_clicked
 
-# A row click opens the drill-down; re-clicking the open row closes it. Opening
-# one also arms the scroll anchor below, so the panel - which sits past the table,
-# the captions and the selectbox - is brought into view rather than opening off
-# screen. Plain (non-widget) keys, so this st.rerun() cannot drop them; the
-# counter makes every click a NEW value, which is what reaches the component JS
-# when a second row is clicked while the flag is already set.
+# A row click opens the drill-down; re-clicking the open row closes it. The keys
+# _toggle_row writes are plain or not yet built, so this st.rerun() cannot drop them.
 item_options = ["—"] + view["item_number"].astype(str).tolist()
 if clicked is not None and clicked in set(item_options):
-    ss["selected_item"] = "—" if clicked == ss["selected_item"] else clicked
-    if ss["selected_item"] != "—":
-        ss["_scroll_detail"] = True
-        ss["_scroll_seq"] += 1
+    _toggle_row(clicked)
     st.rerun()
 
 # The selection is OWNED by this selectbox, with the table click as a second
@@ -446,10 +525,11 @@ if ss["selected_item"] != "—":
     match = view[view["item_number"].astype(str) == ss["selected_item"]]
     if not match.empty:
         detail_row = match.iloc[0]
-        # The panel's price-history chart, fetched per SKU and cached per product.
-        # Degraded exactly like the Price Trend column above: a failed query costs
-        # the chart and the other 18 cells still render, with the reason shown IN
-        # the panel rather than as a page caption that scrolls away from it.
+        # The panel's price-history chart. Every product's history arrives with the
+        # snapshot, so this is a lookup, not a query. Degraded exactly like the
+        # Price Trend column above: a failed history pull costs the chart and the
+        # other 18 cells still render, with the reason shown IN the panel rather
+        # than as a page caption that scrolls away from it.
         detail_hist, detail_hist_err = None, None
         _pid = detail_row.get("dn_product_id")
         if _pid is not None and not pd.isna(_pid):
@@ -471,9 +551,11 @@ if ss["selected_item"] != "—":
                                              as_of=as_of),
                      raw=True)
 
-# A chart pick reruns HERE, after every widget has been drawn, not where it was
-# clicked. st.rerun() counts as a finished run, so Streamlit then drops the state
-# of every widget the run did not reach: a rerun from the charts would reset the
-# sort controls and rows-per-view and close the drill-down below them.
+# The fallback route's rerun (see "clicks on the table and the charts" above): a
+# chart pick or header sort that no callback took reruns HERE, after every widget
+# has been drawn, not where it was clicked. st.rerun() counts as a finished run,
+# so Streamlit then drops the state of every widget the run did not reach: a
+# rerun from the charts would reset the sort controls and rows-per-view and close
+# the drill-down below them.
 if "_pending_pick" in ss or "_pending_sort" in ss:
     st.rerun()
