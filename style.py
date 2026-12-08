@@ -1820,7 +1820,7 @@ def _td_attr(col: dict) -> str:
 
 
 def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
-                       sort_col: str, sort_asc: bool) -> str:
+                       sort_col: str, sort_asc: bool, base: pd.DataFrame) -> str:
     """The 15-column banded product table.
 
     Columns dropped from the table (Dealernet Name, Street Date, Brand, Pack
@@ -1831,7 +1831,15 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
     ``data-sort`` (the column key); ``interactive.table`` binds click listeners to
     both. No inline ``onclick`` — the SiS content-security policy forbids it, and
     the component's JS is the supported path.
+
+    ``df`` is the rows in display order; ``base`` is the same rows in their
+    unsorted order. Each row carries ``data-i``, its position in ``base``, which
+    is the index ``transforms.sort_ranks(base, ...)`` is aligned to and the tie
+    break of a stable sort - together they let the component re-order the rows
+    in the browser. A sortable header carries ``data-dir``, the direction a
+    first click on it sorts in.
     """
+    position = {label: i for i, label in enumerate(base.index)}
     ghead = ['<tr class="col-group-header">']
     chead = ["<tr>"]
     for glabel, gcss, cols in GROUPS:
@@ -1856,20 +1864,23 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
             cls = f' class="{" ".join(classes)}"' if classes else ""
             arrow = ("↑" if sort_asc else "↓") if c["key"] == sort_col else "↕"
             dim = "" if c["key"] == sort_col else ' style="opacity:.3"'
+            # A fresh column starts ascending for text and descending for
+            # numbers, which is the useful default in each case.
+            first = "asc" if c["sort"] == "text" else "desc"
             chead.append(
-                f'<th{cls}{tip} data-sort="{escape(c["key"])}">{c["header"]}'
-                f'<span class="sort-arrow"{dim}>{arrow}</span></th>'
+                f'<th{cls}{tip} data-sort="{escape(c["key"])}" data-dir="{first}">'
+                f'{c["header"]}<span class="sort-arrow"{dim}>{arrow}</span></th>'
             )
     ghead.append("</tr>")
     chead.append("</tr>")
 
     ncols = len(COLUMNS)
     body = []
-    for _i, row in df.iterrows():
+    for label, row in df.iterrows():
         key = str(row["item_number"])
         sel = ' class="selected"' if selected is not None and key == selected else ""
         cells = "".join(f"<td{_td_attr(c)}>{c['cell'](row)}</td>" for c in COLUMNS)
-        body.append(f'<tr data-key="{escape(key)}"{sel}>{cells}</tr>')
+        body.append(f'<tr data-key="{escape(key)}" data-i="{position[label]}"{sel}>{cells}</tr>')
     if not body:
         body = [f'<tr><td class="no-data" colspan="{ncols}">'
                 "No products match these filters.</td></tr>"]

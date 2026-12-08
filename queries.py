@@ -67,10 +67,11 @@ from datetime import date
 # No bind parameters. The only input is the As-of date, which inventory_sql()
 # accepts solely as a ``datetime.date``; everything else user-supplied is
 # applied downstream in pandas (transforms.apply_filters).
-# Dealernet price CTEs, shared by INVENTORY_SQL (one latest-trade price per SKU)
-# and DN_PRICE_HISTORY_SQL (the same SKU's PRODUCT_ID, priced per month), so the
-# sparkline can never pick a different Dealernet product than the row it sits
-# in. Ends with the comma that separates it from the next CTE.
+# Dealernet price CTEs behind INVENTORY_SQL: one latest-trade price, and one
+# Dealernet PRODUCT_ID, per SKU. The price history (PRICE_HISTORY_SQL below) is
+# keyed on that same PRODUCT_ID, which INVENTORY_SQL returns as dn_product_id,
+# so the sparkline can never pick a different Dealernet product than the row it
+# sits in. Ends with the comma that separates it from the next CTE.
 #
 # Price rule (Srini, 2026-12-04): the most recent completed CASE trade
 # (BOXES_PER_CASE > 1; PRICE is then the case price); a product with no case trade
@@ -78,7 +79,8 @@ from datetime import date
 # BOX_P_CASE (box trades carry BOXES_PER_CASE = 1, so the feed cannot say how
 # many boxes make a case). Both TYPEs together: For Sale and Wanted name the side
 # whose listing the completed trade came from, not open asks and bids. The
-# sparkline and the drill-down chart still plot CASE trades only (dn_offers).
+# sparkline and the drill-down chart still plot CASE trades only: dn_offers'
+# rule (BOXES_PER_CASE > 1), which PRICE_HISTORY_SQL repeats.
 # The feed versions box types 'Blaster v1', 'Blaster v2', ...; the mapping table
 # names v1 bare ('Blaster') and keeps v2+, so only a trailing ' v1' is stripped
 # before the attribute join.
@@ -487,41 +489,57 @@ def inventory_sql(as_of: date | None = None) -> str:
     return INVENTORY_SQL.replace("{snapshot_filter}", flt)
 
 
-# ── Dealernet price history (the Price Trend sparkline) ──────────────────────
-# Monthly average Dealernet CASE price per SKU, over the 12 calendar months
-# ending with the As-of month. Price per case rather than value, so a change
-# in on-hand quantity cannot move the line.
+# ── Dealernet price history (the sparkline AND the drill-down chart) ─────────
+# Monthly average Dealernet CASE trade price, and the trade count, per Dealernet
+# product, over the DETAIL_MONTHS calendar months ending with the As-of month.
+# Price per case rather than value, so a change in on-hand quantity cannot move
+# the line. A month with no case trades produces no row; the loader keeps that
+# month as a gap, never a zero.
 #
-# The SKU's Dealernet match is the one INVENTORY_SQL chose: dn_prices_deduped
-# picks one PRODUCT_ID per SKU, and its case trades are bucketed by ET month.
-# Those are the same case trades the row's DN Price / Case is the latest of; a
-# box-priced SKU has none, so it draws no line. A month with no case trades
-# produces no row. The loader keeps that month as a gap, never a zero.
+# ONE statement feeds both views. The drill-down chart plots the whole window;
+# the table's Price Trend sparkline is its last TREND_MONTHS months, so the two
+# can never disagree about a month they both show.
 #
-# {window_start} / {window_end} are ISO dates rendered from datetime.date only
-# (see dn_price_history_sql). The end bound is exclusive.
-DN_PRICE_HISTORY_SQL = """
-WITH """ + _DN_CTES + """
-dn_match AS (
-    SELECT SKU, product_id
-    FROM dn_prices_deduped
-)
-
+# Deliberately NOT built on _DN_CTES. INVENTORY_SQL carries dn_product_id (the
+# product dn_prices_deduped picked for the row), so this is a single-table scan
+# on those ids. The statement it replaced re-ran the UPC flatten + attribute join
+# + dedupe over the whole offer table just to rediscover that id (~15 s, almost
+# all of it compile time), and the drill-down then issued one more query per row
+# click. Keyed on the row's own product id, it cannot drift to a different
+# Dealernet product than the row it sits in.
+#
+# BOXES_PER_CASE > 1 MUST match _DN_CTES.dn_offers (is_case) exactly, so the
+# history plots the same case trades the row's DN Price / Case is the latest of.
+# The points are monthly averages and the row's price is one trade, so the two
+# are not expected to be equal. A box-priced SKU has no case trades and draws no
+# line.
+#
+# {product_ids} is a comma list of integers rendered from int() only, and
+# {window_start} / {window_end} are ISO dates from datetime.date only - see
+# price_history_sql. The end bound is exclusive.
+PRICE_HISTORY_SQL = """
 SELECT
-    d.SKU                                              AS item_key,
-    DATE_TRUNC('month', o.TRANSACTION_DATE_ET)::DATE   AS month_start,
-    AVG(o.PRICE)                                       AS case_price,
-    COUNT(*)                                           AS n_orders
-FROM dn_match d
-JOIN dn_offers o
-    ON o.PRODUCT_ID = d.product_id
-WHERE o.TRANSACTION_DATE_ET >= '{window_start}'
-  AND o.TRANSACTION_DATE_ET <  '{window_end}'
+    PRODUCT_ID                                       AS product_id,
+    DATE_TRUNC('month', TRANSACTION_DATE_ET)::DATE   AS month_start,
+    AVG(PRICE)                                       AS case_price,
+    COUNT(*)                                         AS n_offers
+FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API
+WHERE PRODUCT_ID IN ({product_ids})
+  AND BOXES_PER_CASE > 1
+  AND TRANSACTION_DATE_ET >= '{window_start}'
+  AND TRANSACTION_DATE_ET <  '{window_end}'
 GROUP BY 1, 2
 ORDER BY 1, 2
 """
 
+# The sparkline's window: the trailing year.
 TREND_MONTHS = 12
+
+# The drill-down's window: three years. The feed is sparse - the median SKU has
+# trades in only 3 of any 12 months - so a 12-month window leaves most SKUs with
+# too few points to read as a series. 36 months is what turns those into a line;
+# monthly stays the grain because weekly would be emptier still.
+DETAIL_MONTHS = 36
 
 
 def _month_window(n: int, as_of: date | None = None) -> list[date]:
@@ -541,8 +559,16 @@ def _month_window(n: int, as_of: date | None = None) -> list[date]:
 
 
 def trend_months(as_of: date | None = None) -> list[date]:
-    """The sparkline window's month starts, oldest first, ending in the As-of month."""
+    """The sparkline window's month starts, oldest first, ending in the As-of month.
+
+    Always the last ``TREND_MONTHS`` entries of ``detail_months(as_of)``.
+    """
     return _month_window(TREND_MONTHS, as_of)
+
+
+def detail_months(as_of: date | None = None) -> list[date]:
+    """The drill-down window's month starts, oldest first, ending at ``as_of``."""
+    return _month_window(DETAIL_MONTHS, as_of)
 
 
 def _window_end(months: list[date], as_of: date | None) -> date:
@@ -555,70 +581,8 @@ def _window_end(months: list[date], as_of: date | None) -> date:
     return end
 
 
-def dn_price_history_sql(as_of: date | None = None) -> str:
-    """``DN_PRICE_HISTORY_SQL`` for the trend window that ends at ``as_of``."""
-    if as_of is not None and not isinstance(as_of, date):
-        raise TypeError(f"as_of must be a date, got {type(as_of).__name__}")
-    months = trend_months(as_of)
-    return (DN_PRICE_HISTORY_SQL
-            .replace("{window_start}", months[0].isoformat())
-            .replace("{window_end}", _window_end(months, as_of).isoformat()))
-
-
-# ── Drill-down price history (the SKU Snapshot's in-depth chart) ──────────────
-# The SAME measure as DN_PRICE_HISTORY_SQL - monthly average Dealernet CASE trade
-# price - but for ONE Dealernet product and over a much deeper window, and it keeps
-# the trade count per month, which the sparkline loader throws away.
-#
-# Deliberately NOT built on _DN_CTES. INVENTORY_SQL now carries dn_product_id (the
-# product dn_prices_deduped picked for the row), so this is a single-table scan on
-# an indexed id instead of re-running the UPC flatten + attribute join + dedupe over
-# the whole offer table on every row click. It therefore cannot drift to a different
-# Dealernet product than the row it sits in.
-#
-# BOXES_PER_CASE > 1 MUST match _DN_CTES.dn_offers (is_case) exactly, so the chart
-# plots the same case trades the panel's DN Price / Case is the latest of. The
-# chart's points are monthly averages and the panel is one trade, so the two are
-# not expected to be equal.
-#
-# {product_id} is an integer rendered from int() only, and {window_start} /
-# {window_end} are ISO dates from datetime.date only - see detail_price_history_sql.
-# The end bound is exclusive.
-DETAIL_PRICE_HISTORY_SQL = """
-SELECT
-    DATE_TRUNC('month', TRANSACTION_DATE_ET)::DATE   AS month_start,
-    AVG(PRICE)                                       AS case_price,
-    COUNT(*)                                         AS n_offers
-FROM DESA_SILVER.SECONDARY_MARKET_ORDERS.DEALERNET_OFFER_HISTORY_API
-WHERE PRODUCT_ID = {product_id}
-  AND BOXES_PER_CASE > 1
-  AND TRANSACTION_DATE_ET >= '{window_start}'
-  AND TRANSACTION_DATE_ET <  '{window_end}'
-GROUP BY 1
-ORDER BY 1
-"""
-
-# Three years. The feed is sparse - the median SKU has trades in only 3 of any 12
-# months - so a 12-month window leaves most SKUs with too few points to read as a
-# series. 36 months is what turns those into a line; monthly stays the grain because
-# weekly would be emptier still.
-DETAIL_MONTHS = 36
-
-
-def detail_months(as_of: date | None = None) -> list[date]:
-    """The drill-down window's month starts, oldest first, ending at ``as_of``."""
-    return _month_window(DETAIL_MONTHS, as_of)
-
-
-def detail_price_history_sql(product_id, as_of: date | None = None) -> str:
-    """``DETAIL_PRICE_HISTORY_SQL`` for one product over the drill-down window.
-
-    ``product_id`` is coerced through ``int()`` and the COERCED value is what is
-    interpolated, so nothing else can reach the statement. (Bind parameters are
-    avoided repo-wide: the pyformat paramstyle chokes on the ``LIKE '%-CSE'``
-    patterns in INVENTORY_SQL.) ``as_of`` is validated as a real ``date`` and
-    rendered via isoformat(), exactly as ``inventory_sql`` does.
-    """
+def as_product_id(product_id) -> int:
+    """``product_id`` as the integer that is safe to interpolate, or TypeError."""
     try:
         pid = int(product_id)
     except (TypeError, ValueError) as exc:
@@ -627,10 +591,26 @@ def detail_price_history_sql(product_id, as_of: date | None = None) -> str:
     # rather than fail. A product id is never fractional, so reject it outright.
     if pid != product_id and not isinstance(product_id, str):
         raise TypeError(f"product_id must be a whole number, got {product_id!r}")
+    return pid
+
+
+def price_history_sql(product_ids, as_of: date | None = None) -> str:
+    """``PRICE_HISTORY_SQL`` for these Dealernet products over the drill-down window.
+
+    Every id is coerced through ``int()`` and the COERCED value is what is
+    interpolated, so nothing else can reach the statement. (Bind parameters are
+    avoided repo-wide: the pyformat paramstyle chokes on the ``LIKE '%-CSE'``
+    patterns in INVENTORY_SQL.) ``as_of`` is validated as a real ``date`` and
+    rendered via isoformat(), exactly as ``inventory_sql`` does. The ids are
+    de-duplicated and sorted, so the same set always renders the same text.
+    """
+    pids = sorted({as_product_id(p) for p in product_ids})
+    if not pids:
+        raise ValueError("price_history_sql needs at least one product id")
     if as_of is not None and not isinstance(as_of, date):
         raise TypeError(f"as_of must be a date, got {type(as_of).__name__}")
     months = detail_months(as_of)
-    return (DETAIL_PRICE_HISTORY_SQL
-            .replace("{product_id}", str(pid))
+    return (PRICE_HISTORY_SQL
+            .replace("{product_ids}", ", ".join(str(p) for p in pids))
             .replace("{window_start}", months[0].isoformat())
             .replace("{window_end}", _window_end(months, as_of).isoformat()))
