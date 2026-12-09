@@ -489,6 +489,66 @@ def inventory_sql(as_of: date | None = None) -> str:
     return INVENTORY_SQL.replace("{snapshot_filter}", flt)
 
 
+# ── Royalty rate per SKU (Card Plan licensor inputs) ─────────────────────────
+# One row per 9-character SKU base (``LEFT(ITEM_NUMBER, 9)``, so -CSE / -DB share
+# a rate). The rate is Ariel Charnowitz's Card Plan input, pulled out of the cube
+# by Anoop Tiwari into ``FCT_EPM.GMPLN_ROYALTY_RATE_BY_PG_CHANNEL_V`` (2026-12-08):
+# licensor 1 + licensor 2 rate per product group and channel. ``No Channel`` is
+# the rate for ALL wholesale channels (Ariel, 2026-12-08), which is how vault
+# inventory is sold. ``TOTAL_RATE`` = L1 + L2 (checked: equal on every row).
+#
+# SKU -> product group has no key column anywhere in ORACLE_DATA_PROD, so it is a
+# NAME match on PRODUCT_GROUP_DESC (one row per desc, checked 2026-12-09):
+#   1. the pricing tool's product name, ``PRICING_SKU_V.PRICING_PRODUCT_NAME``
+#      minus its " (COA)" suffix ("MLB - Bowman Draft (MLB2511)"), else
+#   2. the vault's own ``PRODUCT_NAME`` minus a leading year ("2024 MLB - Museum").
+# Measured 2026-12-09 on Live: 287 of 289 SKU bases, 99.8% of inventory cost; the
+# two sources never disagreed where both matched. A SKU with no match is absent
+# here and gets a fallback rate in transforms.apply_royalty (never silently 0).
+#
+# Product names do not change between SCD2 versions, so the vault side reads
+# every version: one statement serves Live and every As-of snapshot.
+ROYALTY_FORECAST_VERSION = "Current"   # the view's live forecast; NOV26RF etc. are vintages
+ROYALTY_CHANNEL = "No Channel"         # = wholesale
+
+ROYALTY_RATE_SQL = f"""
+WITH vault_names AS (
+    SELECT LEFT(ITEM_NUMBER, 9)                     AS sku9,
+           MAX(PRODUCT_NAME)                        AS vault_product_name
+    FROM ORACLE_DATA_PROD.VAULT_INV.VAULT_INVENTORY_V
+    WHERE ITEM_NUMBER IS NOT NULL
+    GROUP BY 1
+),
+pricing_names AS (
+    SELECT SKU                                      AS sku9,
+           MAX(SPLIT_PART(PRICING_PRODUCT_NAME, ' (', 1)) AS pricing_group_name
+    FROM ORACLE_DATA_PROD.FCT_EPM.PRICING_SKU_V
+    GROUP BY 1
+),
+rates AS (
+    SELECT PRODUCT_GROUP_DESC, PRODUCT_GROUP, LEAGUE,
+           LICENSOR1_RATE, LICENSOR2_RATE, TOTAL_RATE
+    FROM ORACLE_DATA_PROD.FCT_EPM.GMPLN_ROYALTY_RATE_BY_PG_CHANNEL_V
+    WHERE FORECAST_VERSION = '{ROYALTY_FORECAST_VERSION}'
+      AND CHANNEL = '{ROYALTY_CHANNEL}'
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY PRODUCT_GROUP_DESC ORDER BY PRODUCT_GROUP) = 1
+)
+SELECT v.sku9,
+       COALESCE(r1.PRODUCT_GROUP_DESC, r2.PRODUCT_GROUP_DESC) AS royalty_product_group,
+       COALESCE(r1.LEAGUE, r2.LEAGUE)                        AS royalty_league,
+       COALESCE(r1.LICENSOR1_RATE, r2.LICENSOR1_RATE)        AS licensor1_rate,
+       COALESCE(r1.LICENSOR2_RATE, r2.LICENSOR2_RATE)        AS licensor2_rate,
+       COALESCE(r1.TOTAL_RATE, r2.TOTAL_RATE)                AS royalty_rate,
+       IFF(r1.TOTAL_RATE IS NOT NULL, 'Pricing tool name', 'Vault product name')
+                                                             AS royalty_match
+FROM vault_names v
+LEFT JOIN pricing_names p ON p.sku9 = v.sku9
+LEFT JOIN rates r1 ON r1.PRODUCT_GROUP_DESC = p.pricing_group_name
+LEFT JOIN rates r2 ON r2.PRODUCT_GROUP_DESC = REGEXP_REPLACE(v.vault_product_name, '^[0-9/]+ ', '')
+WHERE COALESCE(r1.TOTAL_RATE, r2.TOTAL_RATE) IS NOT NULL
+"""
+
+
 # ── Dealernet price history (the sparkline AND the drill-down chart) ─────────
 # Monthly average Dealernet CASE trade price, and the trade count, per Dealernet
 # product, over the DETAIL_MONTHS calendar months ending with the As-of month.

@@ -332,11 +332,13 @@ class Snapshot:
     trends: dict
     details: dict
     history_error: Exception | None = None
+    royalty_error: Exception | None = None
 
 
 def _fresh_seconds(value) -> float:
     """A snapshot whose price history failed is re-pulled soon, not in two hours."""
-    if isinstance(value, Snapshot) and value.history_error is not None:
+    if isinstance(value, Snapshot) and (value.history_error is not None
+                                        or value.royalty_error is not None):
         return _RETRY_AFTER.total_seconds()
     return _FRESH_FOR.total_seconds()
 
@@ -532,6 +534,17 @@ def _pull_snapshot(conn, as_of: date | None) -> Snapshot:
     df = _clean_inventory(_run_query(conn, queries.inventory_sql(as_of)))
     pulled_at = datetime.now(timezone.utc)
 
+    # Royalty rates (one row per SKU base). A failure must not fail the page,
+    # but it must not pass silently either: the margin then carries no royalty
+    # (every row reads "No rate") and the app shows a warning.
+    rates, royalty_error = None, None
+    try:
+        rates = _run_query(conn, queries.ROYALTY_RATE_SQL)
+    except Exception as exc:  # noqa: BLE001 - degrade the royalty, not the page
+        _LOG.exception("Royalty rate pull failed")
+        royalty_error = exc
+    df = tx.apply_royalty(df, rates)
+
     trends, details, error = {}, {}, None
     product_ids = [int(p) for p in df["dn_product_id"].dropna().unique()]
     if product_ids:
@@ -541,7 +554,7 @@ def _pull_snapshot(conn, as_of: date | None) -> Snapshot:
         except Exception as exc:  # noqa: BLE001 - degrade two views, not the page
             _LOG.exception("Dealernet price history pull failed")
             error = exc
-    return Snapshot(df, pulled_at, trends, details, error)
+    return Snapshot(df, pulled_at, trends, details, error, royalty_error)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
