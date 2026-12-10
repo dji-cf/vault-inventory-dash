@@ -48,7 +48,7 @@ Shape notes that the rest of the app depends on:
   year-1, then year-2 — because split-year products (e.g. 23/24) are mapped as
   2024 while the trades carry 2023. The feed's ' v1' box-type suffix and its
   '(split year)' / '(single year)' category qualifiers are stripped for the
-  attribute join. ``year_priority`` records which tier won (0 = UPC).
+  attribute join. ``year_priority`` records which tier won (-1 = manual pin, 0 = UPC).
 * Two value measures, on purpose: ``market_value`` is the GROSS
   ``dn_price x qty`` (100%) and is shown only in the SKU Snapshot as "Market
   Value (100%)"; ``wholesale_value`` applies a 0.8 wholesale factor and is the
@@ -159,7 +159,37 @@ dn_product_attrs AS (
     FROM dn_trades
 ),
 
+dn_manual_map AS (
+    -- Priority -1: hand-confirmed SKU -> Dealernet PRODUCT_ID pins. These SKUs
+    -- have no UPC hit and no usable row in DEALERNET_SKU_MAPPINGS (Sean's table
+    -- skips retail box types such as Value Box / Mega on purpose, Sean
+    -- 2026-12-09). Confirmed by Marisa Kaplan, email "Dealernet Sku Issues -
+    -- mapping table inquiry", 2026-12-09; product IDs from Mary Gode 2026-12-08
+    -- and DEALERNET_PRODUCTS_API (checked 2026-12-10). A pin wins over every
+    -- other tier. Remove a row here if the upstream mapping table gains it.
+    SELECT SKU, PRODUCT_ID FROM (VALUES
+        ('FGC005626',  7961),   -- UEFA Chrome Breakers Delight -> 23/4 Topps UEFA Chrome Breakers Delight
+        ('FGC005625',  7960),   -- UEFA Chrome Jumbo            -> 23/4 Topps UEFA Chrome Hobby Jumbo v1
+        ('FGC005627',  7875),   -- UEFA Chrome Sapphire         -> 23/4 Topps UEFA Chrome Sapphire Hobby
+        ('FGC005122', 11093),   -- UEFA Dynasty Hobby           -> 22/3 Topps UEFA Dynasty Hobby
+        ('FGC006473', 12230),   -- 25/26 NBA Chrome Value Box   -> 25/6 Topps NBA Chrome Blaster v1
+        ('FGC005832', 10343),   -- 2024 NFL Chrome Value Box    -> 2024 Topps Chrome Football Blaster v1
+        ('FGC005870', 10343),   -- NFL Chrome Value Box         -> 2024 Topps Chrome Football Blaster v1
+        ('FGC006077', 10336),   -- NFL Signature Class Value Box -> 2024 Topps Signature Class Football Blaster v1
+        ('FGC006131', 10453),   -- 2024 NFL Midnight Hobby      -> 2024 Topps Midnight Football Hobby
+        ('FGC006078', 10335),   -- NFL Signature Class (Mega)   -> 2024 Topps Signature Class Football Mega v1
+        ('FGC006079', 10335),   -- NFL Signature Class Mega     -> 2024 Topps Signature Class Football Mega v1
+        ('FGC008569', 13793)    -- NBA Ecom Exclusive Bob Ross  -> 25/6 Topps x Bob Ross: The Joy of Basketball Hobby (5 boxes/case, = Oracle)
+    ) AS t(SKU, PRODUCT_ID)
+),
+
 dn_sku_product AS (
+    -- Priority -1: manual pin (dn_manual_map).
+    SELECT SKU, PRODUCT_ID, -1 AS year_priority
+    FROM dn_manual_map
+
+    UNION ALL
+
     -- Priority 0: UPC match. sku_upc gives each FGC its UPCs; a hit names the
     -- Dealernet product outright.
     SELECT DISTINCT
@@ -412,6 +442,7 @@ SELECT
     dp.product_id                                               AS dn_product_id,
 
     CASE dp.year_priority
+        WHEN -1 THEN 'Manual Map'
         WHEN 0 THEN 'UPC Match'
         WHEN 1 THEN 'Exact Year'
         WHEN 2 THEN 'Split Year (-1)'
