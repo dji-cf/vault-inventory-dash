@@ -48,7 +48,7 @@ Shape notes that the rest of the app depends on:
   year-1, then year-2 — because split-year products (e.g. 23/24) are mapped as
   2024 while the trades carry 2023. The feed's ' v1' box-type suffix and its
   '(split year)' / '(single year)' category qualifiers are stripped for the
-  attribute join. ``year_priority`` records which tier won (0 = UPC).
+  attribute join. ``year_priority`` records which tier won (-1 = manual pin, 0 = UPC).
 * Two value measures, on purpose: ``market_value`` is the GROSS
   ``dn_price x qty`` (100%) and is shown only in the SKU Snapshot as "Market
   Value (100%)"; ``wholesale_value`` applies a 0.8 wholesale factor and is the
@@ -159,7 +159,37 @@ dn_product_attrs AS (
     FROM dn_trades
 ),
 
+dn_manual_map AS (
+    -- Priority -1: hand-confirmed SKU -> Dealernet PRODUCT_ID pins. These SKUs
+    -- have no UPC hit and no usable row in DEALERNET_SKU_MAPPINGS (Sean's table
+    -- skips retail box types such as Value Box / Mega on purpose, Sean
+    -- 2026-12-09). Confirmed by Marisa Kaplan, email "Dealernet Sku Issues -
+    -- mapping table inquiry", 2026-12-09; product IDs from Mary Gode 2026-12-08
+    -- and DEALERNET_PRODUCTS_API (checked 2026-12-10). A pin wins over every
+    -- other tier. Remove a row here if the upstream mapping table gains it.
+    SELECT SKU, PRODUCT_ID FROM (VALUES
+        ('FGC005626',  7961),   -- UEFA Chrome Breakers Delight -> 23/4 Topps UEFA Chrome Breakers Delight
+        ('FGC005625',  7960),   -- UEFA Chrome Jumbo            -> 23/4 Topps UEFA Chrome Hobby Jumbo v1
+        ('FGC005627',  7875),   -- UEFA Chrome Sapphire         -> 23/4 Topps UEFA Chrome Sapphire Hobby
+        ('FGC005122', 11093),   -- UEFA Dynasty Hobby           -> 22/3 Topps UEFA Dynasty Hobby
+        ('FGC006473', 12230),   -- 25/26 NBA Chrome Value Box   -> 25/6 Topps NBA Chrome Blaster v1
+        ('FGC005832', 10343),   -- 2024 NFL Chrome Value Box    -> 2024 Topps Chrome Football Blaster v1
+        ('FGC005870', 10343),   -- NFL Chrome Value Box         -> 2024 Topps Chrome Football Blaster v1
+        ('FGC006077', 10336),   -- NFL Signature Class Value Box -> 2024 Topps Signature Class Football Blaster v1
+        ('FGC006131', 10453),   -- 2024 NFL Midnight Hobby      -> 2024 Topps Midnight Football Hobby
+        ('FGC006078', 10335),   -- NFL Signature Class (Mega)   -> 2024 Topps Signature Class Football Mega v1
+        ('FGC006079', 10335),   -- NFL Signature Class Mega     -> 2024 Topps Signature Class Football Mega v1
+        ('FGC008569', 13793)    -- NBA Ecom Exclusive Bob Ross  -> 25/6 Topps x Bob Ross: The Joy of Basketball Hobby (5 boxes/case, = Oracle)
+    ) AS t(SKU, PRODUCT_ID)
+),
+
 dn_sku_product AS (
+    -- Priority -1: manual pin (dn_manual_map).
+    SELECT SKU, PRODUCT_ID, -1 AS year_priority
+    FROM dn_manual_map
+
+    UNION ALL
+
     -- Priority 0: UPC match. sku_upc gives each FGC its UPCs; a hit names the
     -- Dealernet product outright.
     SELECT DISTINCT
@@ -412,6 +442,7 @@ SELECT
     dp.product_id                                               AS dn_product_id,
 
     CASE dp.year_priority
+        WHEN -1 THEN 'Manual Map'
         WHEN 0 THEN 'UPC Match'
         WHEN 1 THEN 'Exact Year'
         WHEN 2 THEN 'Split Year (-1)'
@@ -487,6 +518,66 @@ def inventory_sql(as_of: date | None = None) -> str:
         d = date(as_of.year, as_of.month, as_of.day).isoformat()
         flt = f"START_DATE <= '{d}' AND END_DATE >= '{d}'"
     return INVENTORY_SQL.replace("{snapshot_filter}", flt)
+
+
+# ── Royalty rate per SKU (Card Plan licensor inputs) ─────────────────────────
+# One row per 9-character SKU base (``LEFT(ITEM_NUMBER, 9)``, so -CSE / -DB share
+# a rate). The rate is Ariel Charnowitz's Card Plan input, pulled out of the cube
+# by Anoop Tiwari into ``FCT_EPM.GMPLN_ROYALTY_RATE_BY_PG_CHANNEL_V`` (2026-12-08):
+# licensor 1 + licensor 2 rate per product group and channel. ``No Channel`` is
+# the rate for ALL wholesale channels (Ariel, 2026-12-08), which is how vault
+# inventory is sold. ``TOTAL_RATE`` = L1 + L2 (checked: equal on every row).
+#
+# SKU -> product group has no key column anywhere in ORACLE_DATA_PROD, so it is a
+# NAME match on PRODUCT_GROUP_DESC (one row per desc, checked 2026-12-09):
+#   1. the pricing tool's product name, ``PRICING_SKU_V.PRICING_PRODUCT_NAME``
+#      minus its " (COA)" suffix ("MLB - Bowman Draft (MLB2511)"), else
+#   2. the vault's own ``PRODUCT_NAME`` minus a leading year ("2024 MLB - Museum").
+# Measured 2026-12-09 on Live: 287 of 289 SKU bases, 99.8% of inventory cost; the
+# two sources never disagreed where both matched. A SKU with no match is absent
+# here and gets a fallback rate in transforms.apply_royalty (never silently 0).
+#
+# Product names do not change between SCD2 versions, so the vault side reads
+# every version: one statement serves Live and every As-of snapshot.
+ROYALTY_FORECAST_VERSION = "Current"   # the view's live forecast; NOV26RF etc. are vintages
+ROYALTY_CHANNEL = "No Channel"         # = wholesale
+
+ROYALTY_RATE_SQL = f"""
+WITH vault_names AS (
+    SELECT LEFT(ITEM_NUMBER, 9)                     AS sku9,
+           MAX(PRODUCT_NAME)                        AS vault_product_name
+    FROM ORACLE_DATA_PROD.VAULT_INV.VAULT_INVENTORY_V
+    WHERE ITEM_NUMBER IS NOT NULL
+    GROUP BY 1
+),
+pricing_names AS (
+    SELECT SKU                                      AS sku9,
+           MAX(SPLIT_PART(PRICING_PRODUCT_NAME, ' (', 1)) AS pricing_group_name
+    FROM ORACLE_DATA_PROD.FCT_EPM.PRICING_SKU_V
+    GROUP BY 1
+),
+rates AS (
+    SELECT PRODUCT_GROUP_DESC, PRODUCT_GROUP, LEAGUE,
+           LICENSOR1_RATE, LICENSOR2_RATE, TOTAL_RATE
+    FROM ORACLE_DATA_PROD.FCT_EPM.GMPLN_ROYALTY_RATE_BY_PG_CHANNEL_V
+    WHERE FORECAST_VERSION = '{ROYALTY_FORECAST_VERSION}'
+      AND CHANNEL = '{ROYALTY_CHANNEL}'
+    QUALIFY ROW_NUMBER() OVER (PARTITION BY PRODUCT_GROUP_DESC ORDER BY PRODUCT_GROUP) = 1
+)
+SELECT v.sku9,
+       COALESCE(r1.PRODUCT_GROUP_DESC, r2.PRODUCT_GROUP_DESC) AS royalty_product_group,
+       COALESCE(r1.LEAGUE, r2.LEAGUE)                        AS royalty_league,
+       COALESCE(r1.LICENSOR1_RATE, r2.LICENSOR1_RATE)        AS licensor1_rate,
+       COALESCE(r1.LICENSOR2_RATE, r2.LICENSOR2_RATE)        AS licensor2_rate,
+       COALESCE(r1.TOTAL_RATE, r2.TOTAL_RATE)                AS royalty_rate,
+       IFF(r1.TOTAL_RATE IS NOT NULL, 'Pricing tool name', 'Vault product name')
+                                                             AS royalty_match
+FROM vault_names v
+LEFT JOIN pricing_names p ON p.sku9 = v.sku9
+LEFT JOIN rates r1 ON r1.PRODUCT_GROUP_DESC = p.pricing_group_name
+LEFT JOIN rates r2 ON r2.PRODUCT_GROUP_DESC = REGEXP_REPLACE(v.vault_product_name, '^[0-9/]+ ', '')
+WHERE COALESCE(r1.TOTAL_RATE, r2.TOTAL_RATE) IS NOT NULL
+"""
 
 
 # ── Dealernet price history (the sparkline AND the drill-down chart) ─────────

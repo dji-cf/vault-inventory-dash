@@ -1016,8 +1016,11 @@ def stat_cards_html(c: dict) -> str:
                f'80% of Dealernet &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)",
                tip=TIP_WHOLESALE)
         + card("stat-card-margin", "&#9670; Unrealized Gross Margin", tx.fmt_abbr(c["margin"]),
-               f"Pre-royalty &middot; vs. Oracle basis {markup_chip}",
-               "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)")
+               f"After royalty + freight &middot; vs. Oracle basis {markup_chip}",
+               "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)",
+               tip=TIP_MARGIN.format(roy=tx.fmt_abbr(c.get("royalty", 0.0)),
+                                     fr=tx.fmt_abbr(c.get("freight", 0.0)),
+                                     fpct=f"{tx.FREIGHT_PCT:.0%}"))
         + "</div>"
     )
 
@@ -1748,6 +1751,14 @@ TIP_WHOLESALE = (
     "measured against this. The gross 100% Market Value is in the SKU Snapshot. "
     + TIP_DN_SOURCE
 )
+TIP_MARGIN = (
+    "Unrealized Gross Margin = Wholesale Value - Inventory Value - royalty ({roy}) "
+    "- freight ({fr}, {fpct} of Wholesale Value). Royalty = each SKU's Card Plan "
+    "wholesale rate (licensor 1 + licensor 2, product group, No Channel) x its "
+    "Wholesale Value. A SKU with no product-group match uses its brand's average "
+    "rate (see the SKU Snapshot). The markup chip is still Wholesale Value / "
+    "Inventory Value, before royalty."
+)
 TIP_AS_OF = (
     "Month-end snapshot of Oracle inventory (quantity, cost, street date). "
     "Dealernet prices and aging always reflect today; the Price Trend window ends "
@@ -1898,6 +1909,27 @@ def product_table_html(df: pd.DataFrame, totals: dict, *, selected: str | None,
             + "</tbody><tfoot>" + foot + "</tfoot></table></div>")
 
 
+def _rate(v) -> str:
+    """Royalty rates need two decimals: 14.25%, not 14.2%."""
+    return f"{float(v) * 100:.2f}%"
+
+
+def _royalty_rate_cell(row) -> str:
+    """``28.25% · NBA - Chrome (14.25% + 14.00%)``, or the fallback it used."""
+    rate = row.get("royalty_rate")
+    if rate is None or pd.isna(rate):
+        return _null_cell()
+    src = row.get("royalty_rate_source")
+    pg = row.get("royalty_product_group")
+    if src == "Product group" and pg is not None and not pd.isna(pg):
+        l1, l2 = row.get("licensor1_rate"), row.get("licensor2_rate")
+        parts = " + ".join(_rate(v) for v in (l1, l2) if v is not None and not pd.isna(v))
+        detail = f"{escape(str(pg))} ({parts})" if parts else escape(str(pg))
+    else:
+        detail = escape(str(src or ""))
+    return f"{_rate(rate)} &middot; {detail}"
+
+
 def detail_panel_html(row, *, hist=None, hist_error=None, as_of=None) -> str:
     """Inline drill-down panel for one SKU.
 
@@ -1959,8 +1991,13 @@ def detail_panel_html(row, *, hist=None, hist_error=None, as_of=None) -> str:
         + cell("DN Price / Case (80%)", money("dn_price_80_per_case"))
         + cell("Market Value (100%)", money("market_value"))
         + cell("Wholesale Value (80%)", money("wholesale_value"), "var(--accent2)")
-        + cell("Margin %", _signed(row["margin_pct"], tx.fmt_pct))
-        + cell("Potential Profit", _signed(row["total_potential_profit"], tx.fmt))
+        + cell("Royalty Rate (wholesale)", _royalty_rate_cell(row))
+        + cell("Royalty Cost", money("royalty_cost"))
+        + cell(f"Freight ({tx.FREIGHT_PCT:.0%})", money("freight_cost"))
+        + cell("Margin % (after royalty)", _signed(row["margin_pct"], tx.fmt_pct))
+        + cell("Potential Profit (after royalty)", _signed(row["total_potential_profit"], tx.fmt))
+        + cell("Potential Profit (pre-royalty)",
+               _signed(row.get("total_potential_profit_pre_royalty"), tx.fmt))
         + cell("Markup Multiple", tx.fmt_mult(row["markup_multiple"]))
         + cell("DN Trades", listings)
         + cell("DN Latest", date_or_null("dn_latest_date"))

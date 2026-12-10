@@ -1,3 +1,11 @@
+> **Status 2026-12-09: built on a different source.** The royalty rate now comes
+> from the Card Plan licensor inputs (`FCT_EPM.GMPLN_ROYALTY_RATE_BY_PG_CHANNEL_V`,
+> licensor 1 + licensor 2, per product group, `No Channel` = wholesale), not the
+> league-level effective rate below. See `queries.ROYALTY_RATE_SQL` and
+> `transforms.apply_royalty`. Decided in the 2026-12-08 call (Ariel Charnowitz,
+> James Dillon, Dan Chen). This plan is kept for its research (double-count check,
+> vintage traps).
+
 # Plan: add effective royalty rate by brand to the Vault Inventory profit calculation
 
 Handoff document for an implementing agent. Research was completed and verified

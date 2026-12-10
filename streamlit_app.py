@@ -355,6 +355,19 @@ if zero_qty:
         "`-CSE` and `-DB` are separate SKUs; a `-DB` (UOM Box) quantity is shown as "
         "case equivalents (boxes / boxes per case)."
     )
+# Royalty: say plainly when a rate is an estimate, and warn when there is none.
+roy = tx.royalty_summary(flt)
+if roy["none"]:
+    st.warning(
+        "Royalty rates could not be loaded, so the margin figures take out freight "
+        f"only, not royalty, for {roy['none']} SKUs. Refresh to try again."
+    )
+elif roy["estimated"]:
+    notes.append(
+        f"**{roy['estimated']} of {len(flt)} SKUs have no Card Plan product-group match** "
+        f"({tx.fmt_abbr(roy['est_value'])} of inventory value). Their royalty uses the "
+        "brand's average rate; the SKU Snapshot shows which."
+    )
 # The blended-markup caveat lives in MARGIN_CAVEAT.md, not in the GUI.
 if notes:
     st.caption("  \n".join(notes))

@@ -269,3 +269,71 @@ class PriceHistoryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoyaltyTest(unittest.TestCase):
+    """transforms.apply_royalty on the frozen baseline, with stub rates."""
+
+    def setUp(self):
+        self.inv = _baseline_inventory()
+        sku9 = self.inv["item_number"].astype(str).str[:9].drop_duplicates()
+        # Every SKU base but the first two gets 20%; those two must fall back.
+        self.missing = list(sku9.iloc[:2])
+        self.rates = pd.DataFrame({
+            "SKU9": sku9.iloc[2:].values,
+            "ROYALTY_PRODUCT_GROUP": "Test PG", "ROYALTY_LEAGUE": "Test",
+            "LICENSOR1_RATE": 0.12, "LICENSOR2_RATE": 0.08, "ROYALTY_RATE": 0.20,
+            "ROYALTY_MATCH": "Pricing tool name",
+        })
+
+    def test_grain_and_pre_royalty_columns_are_kept(self):
+        out = tx.apply_royalty(self.inv, self.rates)
+        self.assertEqual(len(out), len(self.inv))
+        pd.testing.assert_series_equal(
+            out["total_potential_profit_pre_royalty"], self.inv["total_potential_profit"],
+            check_names=False)
+
+    def test_profit_nets_royalty_and_freight(self):
+        out = tx.apply_royalty(self.inv, self.rates)
+        priced = out[out["wholesale_value"].notna()]
+        expect = (priced["wholesale_value"] - priced["inventory_value"]
+                  - priced["wholesale_value"] * priced["royalty_rate"]
+                  - priced["wholesale_value"] * tx.FREIGHT_PCT)
+        self.assertTrue(((priced["total_potential_profit"] - expect).abs() < 0.01).all())
+        unpriced = out[out["wholesale_value"].isna()]
+        self.assertTrue(unpriced["total_potential_profit"].isna().all())
+
+    def test_unmatched_sku_never_gets_zero(self):
+        out = tx.apply_royalty(self.inv, self.rates)
+        miss = out[out["sku9"].isin(self.missing)]
+        self.assertTrue((miss["royalty_rate"] > 0).all())
+        self.assertTrue(miss["royalty_rate_source"].isin(["Brand average", "Vault average"]).all())
+        self.assertTrue((out.loc[~out["sku9"].isin(self.missing), "royalty_rate_source"]
+                         == "Product group").all())
+
+    def test_failed_pull_reads_no_rate(self):
+        out = tx.apply_royalty(self.inv, None)
+        self.assertTrue((out["royalty_rate_source"] == "No rate").all())
+        self.assertEqual(tx.royalty_summary(out)["none"], len(out))
+
+    def test_duplicate_rates_are_refused(self):
+        dup = pd.concat([self.rates, self.rates.iloc[:1]])
+        with self.assertRaises(ValueError):
+            tx.apply_royalty(self.inv, dup)
+
+    def test_kpi_margin_ties_to_footer_parts(self):
+        out = tx.apply_royalty(self.inv, self.rates)
+        c = tx.stat_cards(out)
+        self.assertAlmostEqual(
+            c["margin"],
+            out["wholesale_value"].sum() - out["inventory_value"].sum()
+            - out["royalty_cost"].sum() - out["freight_cost"].sum(), places=2)
+
+    def test_snapshot_panel_renders_royalty(self):
+        out = tx.apply_royalty(self.inv, self.rates)
+        row = out[out["wholesale_value"].notna()
+                  & (out["royalty_rate_source"] == "Product group")].iloc[0]
+        html = style.detail_panel_html(row)
+        self.assertIn("Royalty Rate", html)
+        self.assertIn("20.00%", html)
+        self.assertIn("12.00% + 8.00%", html)

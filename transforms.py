@@ -412,6 +412,117 @@ def header_meta(df: pd.DataFrame) -> dict:
     }
 
 
+# ── Royalty and other costs in the margin ────────────────────────────────────
+# Agreed in the 2026-12-08 call (Ariel Charnowitz, James Dillon, Dan Chen):
+# margin = Wholesale Value - Inventory Value - royalty - other costs.
+# * Royalty rides the WHOLESALE (80%) basis, like every other margin measure in
+#   the table. Rate = Card Plan L1 + L2 wholesale rate (queries.ROYALTY_RATE_SQL).
+# * Pre-press, photo and product development are already expensed (Ariel), so the
+#   only other cost is freight, about 1% of value. One switch each, below.
+# Inventory Value is untouched: it stays the actual carrying cost (James, 12/7).
+ROYALTY_ON = True
+FREIGHT_PCT = 0.01
+
+# Columns apply_royalty adds; NUMERIC for the export and the snapshot panel.
+ROYALTY_COLS = ("royalty_rate", "licensor1_rate", "licensor2_rate",
+                "royalty_cost", "freight_cost",
+                "total_potential_profit_pre_royalty", "margin_pct_pre_royalty",
+                "margin_dollars_per_case_pre_royalty")
+
+
+def apply_royalty(df: pd.DataFrame, rates: pd.DataFrame | None) -> pd.DataFrame:
+    """Net royalty and freight out of the margin columns, in place of the SQL's.
+
+    ``rates`` is ``queries.ROYALTY_RATE_SQL``'s result (lower-case columns, one
+    row per ``sku9``), or None / empty when that pull failed.
+
+    A SKU with no product-group rate is never given 0%: it takes the
+    cost-weighted average rate of its brand, else of the whole vault, and
+    ``royalty_rate_source`` says which, so the reader can see it is an estimate.
+    ``royalty_rate_source`` is ``"No rate"`` only when nothing at all matched.
+
+    The SQL's pre-royalty figures are kept as ``*_pre_royalty`` columns.
+    """
+    out = df.copy()
+    before = len(out)
+    out["sku9"] = out["item_number"].astype(str).str[:9]
+
+    keep = ["sku9", "royalty_product_group", "royalty_league",
+            "licensor1_rate", "licensor2_rate", "royalty_rate", "royalty_match"]
+    if rates is not None and not rates.empty:
+        r = rates.copy()
+        r.columns = [c.lower() for c in r.columns]
+        for c in ("licensor1_rate", "licensor2_rate", "royalty_rate"):
+            r[c] = pd.to_numeric(r[c], errors="coerce")
+        if not r["sku9"].is_unique:
+            raise ValueError("royalty rates must be one row per sku9")
+        out = out.merge(r[keep], on="sku9", how="left")
+    else:
+        for c in keep[1:]:
+            out[c] = pd.NA if c in ("royalty_product_group", "royalty_league", "royalty_match") else float("nan")
+    if len(out) != before:
+        raise AssertionError("royalty-rate merge changed the SKU grain")
+
+    out["royalty_rate_source"] = out["royalty_match"].where(out["royalty_rate"].notna(), None)
+    out["royalty_rate_source"] = out["royalty_rate_source"].map(
+        lambda v: None if v is None or pd.isna(v) else "Product group")
+
+    # Fallbacks for unmatched SKUs: brand average, then vault average (cost-weighted).
+    has = out["royalty_rate"].notna() & (out["inventory_value"] > 0)
+    w = out.loc[has, "inventory_value"]
+    overall = float((out.loc[has, "royalty_rate"] * w).sum() / w.sum()) if w.sum() > 0 else None
+    by_brand = (
+        (out.loc[has, "royalty_rate"] * w).groupby(out.loc[has, "brand"]).sum()
+        / w.groupby(out.loc[has, "brand"]).sum()
+    ) if has.any() else pd.Series(dtype=float)
+    missing = out["royalty_rate"].isna()
+    brand_rate = out.loc[missing, "brand"].map(by_brand)
+    use_brand = missing & out.index.isin(brand_rate.dropna().index)
+    out.loc[use_brand, "royalty_rate"] = brand_rate.dropna()
+    out.loc[use_brand, "royalty_rate_source"] = "Brand average"
+    still = out["royalty_rate"].isna()
+    if overall is not None:
+        out.loc[still, "royalty_rate"] = overall
+        out.loc[still, "royalty_rate_source"] = "Vault average"
+    else:
+        out.loc[still, "royalty_rate_source"] = "No rate"
+
+    # Keep the SQL's pre-royalty figures, then recompute the margin columns.
+    out["total_potential_profit_pre_royalty"] = out["total_potential_profit"]
+    out["margin_pct_pre_royalty"] = out["margin_pct"]
+    out["margin_dollars_per_case_pre_royalty"] = out["margin_dollars_per_case"]
+
+    rate = out["royalty_rate"].fillna(0.0) if ROYALTY_ON else 0.0
+    freight = FREIGHT_PCT
+    ws = out["wholesale_value"]                     # NaN for unpriced SKUs: stays NaN
+    out["royalty_cost"] = ws * rate
+    out["freight_cost"] = ws * freight
+    out["total_potential_profit"] = (ws - out["inventory_value"]
+                                     - out["royalty_cost"] - out["freight_cost"]).round(2)
+    out["margin_dollars_per_case"] = (out["dn_price_80_per_case"] * (1 - rate - freight)
+                                      - out["unit_cost_per_case"]).round(2)
+    out["margin_pct"] = (out["total_potential_profit"] / ws.where(ws != 0)).round(4)
+    return out
+
+
+def royalty_summary(df: pd.DataFrame) -> dict:
+    """Counts behind the royalty caption: how many SKUs carry an estimated rate."""
+    src = df.get("royalty_rate_source")
+    if src is None:
+        return {"exact": 0, "estimated": 0, "none": 0, "est_value": 0.0}
+    est = src.isin(["Brand average", "Vault average"])
+    return {
+        "exact": int((src == "Product group").sum()),
+        "estimated": int(est.sum()),
+        "none": int((src == "No rate").sum()),
+        "est_value": float(df.loc[est, "inventory_value"].sum()),
+    }
+
+
+def _sum(df: pd.DataFrame, col: str) -> float:
+    return float(df[col].sum()) if col in df.columns else 0.0
+
+
 def stat_cards(df: pd.DataFrame) -> dict:
     """The six KPI figures, in card order.
 
@@ -421,6 +532,8 @@ def stat_cards(df: pd.DataFrame) -> dict:
       qty), the same basis as the table's Wholesale Value column and footer, so
       the KPI ties to the footer. The gross 100% ``market_value`` appears only in
       the SKU Snapshot.
+    * ``margin`` is after royalty and freight (``apply_royalty``): it also takes
+      out the summed ``royalty_cost`` and ``freight_cost``.
     * ``margin`` nets the wholesale value of PRICED SKUs against the valuation of
       ALL SKUs, so unpriced inventory drags it down. That is intended: the card
       stays conservative when coverage is incomplete (see MARGIN_CAVEAT.md). It
@@ -444,7 +557,9 @@ def stat_cards(df: pd.DataFrame) -> dict:
         "inv_val": inv_val,
         "ws_val": ws_val,
         "priced_skus": int(len(priced)),
-        "margin": ws_val - inv_val,
+        "margin": ws_val - inv_val - _sum(df, "royalty_cost") - _sum(df, "freight_cost"),
+        "royalty": _sum(df, "royalty_cost"),
+        "freight": _sum(df, "freight_cost"),
         "markup": (priced_ws / priced_inv) if priced_inv else None,
     }
 
@@ -506,7 +621,8 @@ def brand_markup(df: pd.DataFrame) -> list[dict]:
 
 # Columns whose footer total is a plain sum. Ratio columns are absent by design.
 _SUMMABLE = ("quantity_cases", "inventory_value", "wholesale_value",
-             "total_potential_profit", "dn_listing_count")
+             "total_potential_profit", "dn_listing_count",
+             "royalty_cost", "freight_cost")
 
 
 def table_totals(df: pd.DataFrame) -> dict:
@@ -573,6 +689,12 @@ _EXPORT_COLS = [
     ("total_potential_profit", "Potential Profit"),
     ("margin_dollars_per_case", "Margin $ / Case"),
     ("markup_multiple", "Markup Multiple"),
+    ("royalty_product_group", "Royalty Product Group"),
+    ("royalty_rate", "Royalty Rate (wholesale L1+L2)"),
+    ("royalty_rate_source", "Royalty Rate Source"),
+    ("royalty_cost", "Royalty Cost"),
+    ("freight_cost", "Freight Cost"),
+    ("total_potential_profit_pre_royalty", "Potential Profit (pre-royalty)"),
     ("price_source", "Price Source"),
     ("dn_listing_count", "DN Trades"),
     ("dn_latest_date", "DN Latest"),
