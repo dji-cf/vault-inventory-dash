@@ -1016,9 +1016,9 @@ def stat_cards_html(c: dict) -> str:
                f'80% of Dealernet &middot; {c["priced_skus"]} priced SKUs', "var(--accent2)",
                tip=TIP_WHOLESALE)
         + card("stat-card-margin", "&#9670; Unrealized Gross Margin", tx.fmt_abbr(c["margin"]),
-               f"After royalty + freight &middot; vs. Oracle basis {markup_chip}",
+               f"{'After royalty + freight' if tx.FREIGHT_PCT else 'After royalty'} &middot; vs. Oracle basis {markup_chip}",
                "var(--band-dealernet)" if c["margin"] >= 0 else "var(--neg)",
-               tip=TIP_MARGIN.format(roy=tx.fmt_abbr(c.get("royalty", 0.0)),
+               tip=(TIP_MARGIN if tx.FREIGHT_PCT else TIP_MARGIN_NO_FREIGHT).format(roy=tx.fmt_abbr(c.get("royalty", 0.0)),
                                      fr=tx.fmt_abbr(c.get("freight", 0.0)),
                                      fpct=f"{tx.FREIGHT_PCT:.0%}"))
         + "</div>"
@@ -1759,6 +1759,14 @@ TIP_MARGIN = (
     "rate (see the SKU Snapshot). The markup chip is still Wholesale Value / "
     "Inventory Value, before royalty."
 )
+TIP_MARGIN_NO_FREIGHT = (
+    "Unrealized Gross Margin = Wholesale Value - Inventory Value - royalty ({roy}). "
+    "Royalty = each SKU's Card Plan "
+    "wholesale rate (licensor 1 + licensor 2, product group, No Channel) x its "
+    "Wholesale Value. A SKU with no product-group match uses its brand's average "
+    "rate (see the SKU Snapshot). The markup chip is still Wholesale Value / "
+    "Inventory Value, before royalty."
+)
 TIP_AS_OF = (
     "Month-end snapshot of Oracle inventory (quantity, cost, street date). "
     "Dealernet prices and aging always reflect today; the Price Trend window ends "
@@ -1993,7 +2001,7 @@ def detail_panel_html(row, *, hist=None, hist_error=None, as_of=None) -> str:
         + cell("Wholesale Value (80%)", money("wholesale_value"), "var(--accent2)")
         + cell("Royalty Rate (wholesale)", _royalty_rate_cell(row))
         + cell("Royalty Cost", money("royalty_cost"))
-        + cell(f"Freight ({tx.FREIGHT_PCT:.0%})", money("freight_cost"))
+        + (cell(f"Freight ({tx.FREIGHT_PCT:.0%})", money("freight_cost")) if tx.FREIGHT_PCT else "")
         + cell("Margin % (after royalty)", _signed(row["margin_pct"], tx.fmt_pct))
         + cell("Potential Profit (after royalty)", _signed(row["total_potential_profit"], tx.fmt))
         + cell("Potential Profit (pre-royalty)",
