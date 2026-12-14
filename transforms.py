@@ -421,7 +421,10 @@ def header_meta(df: pd.DataFrame) -> dict:
 #   only other cost is freight, about 1% of value. One switch each, below.
 # Inventory Value is untouched: it stays the actual carrying cost (James, 12/7).
 ROYALTY_ON = True
-FREIGHT_PCT = 0.01
+# Freight is OFF as of 2026-12-14 (Dan Chen, per James Dillon: do not account for
+# freight for now). Set back to 0.01 to restore it: the KPI label, tooltip,
+# Snapshot cell and export column all follow this one switch.
+FREIGHT_PCT = 0.0
 
 # Columns apply_royalty adds; NUMERIC for the export and the snapshot panel.
 ROYALTY_COLS = ("royalty_rate", "licensor1_rate", "licensor2_rate",
@@ -693,7 +696,7 @@ _EXPORT_COLS = [
     ("royalty_rate", "Royalty Rate (wholesale L1+L2)"),
     ("royalty_rate_source", "Royalty Rate Source"),
     ("royalty_cost", "Royalty Cost"),
-    ("freight_cost", "Freight Cost"),
+    *((("freight_cost", "Freight Cost"),) if FREIGHT_PCT else ()),
     ("total_potential_profit_pre_royalty", "Potential Profit (pre-royalty)"),
     ("price_source", "Price Source"),
     ("dn_listing_count", "DN Trades"),

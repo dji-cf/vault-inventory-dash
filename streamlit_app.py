@@ -359,8 +359,9 @@ if zero_qty:
 roy = tx.royalty_summary(flt)
 if roy["none"]:
     st.warning(
-        "Royalty rates could not be loaded, so the margin figures take out freight "
-        f"only, not royalty, for {roy['none']} SKUs. Refresh to try again."
+        "Royalty rates could not be loaded, so the margin figures "
+        + ("take out freight only, not royalty," if tx.FREIGHT_PCT else "do not take out royalty")
+        + f" for {roy['none']} SKUs. Refresh to try again."
     )
 elif roy["estimated"]:
     notes.append(
