@@ -271,6 +271,30 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class PriceRuleSqlTest(unittest.TestCase):
+    """The stale-case rule and the outlier guard are in the SQL the app runs."""
+
+    def setUp(self):
+        self.sql = queries.inventory_sql()
+
+    def test_no_placeholder_left(self):
+        for ph in ("{case_stale_days}", "{outlier_factor}", "{snapshot_filter}"):
+            self.assertNotIn(ph, self.sql)
+        self.assertNotIn("{case_stale_days}", queries.inventory_sql(date(2026, 11, 30)))
+
+    def test_stale_case_rule_uses_the_constant(self):
+        self.assertIn(f"> {queries.DN_CASE_STALE_DAYS}))", self.sql)
+        self.assertIn("DATEDIFF('day', b.last_case_date, b.last_box_date)", self.sql)
+        self.assertIn("IFF(c.use_box, c.box_case_price, c.last_case_price)", self.sql)
+
+    def test_outlier_guard_uses_the_constant(self):
+        f = queries.DN_OUTLIER_FACTOR
+        self.assertIn(f"BETWEEN m.med_price / {f} AND m.med_price * {f}", self.sql)
+
+    def test_price_source_labels_unchanged(self):
+        self.assertIn("'DN Box Trade', 'DN Case Trade'", self.sql)
+
+
 class RoyaltyTest(unittest.TestCase):
     """transforms.apply_royalty on the frozen baseline, with stub rates."""
 

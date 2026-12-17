@@ -62,8 +62,11 @@ Srini, 2026-12-04): `TYPE` (*For Sale* / *Wanted*) says which side's listing a
 trade came from, and there are no open asks or bids in it. Since 2026-12-04
 (Srini) the price is the **most recent completed case trade**
 (`BOXES_PER_CASE > 1`, latest `TRANSACTION_DATE`, either `TYPE`). A product
-with no case trade falls back to its most recent **box** trade × the vault's
-`BOX_P_CASE`: box trades carry `BOXES_PER_CASE = 1`, so the feed itself cannot
+with no case trade, or (since 2026-12-17) whose latest box trade is more than
+`DN_CASE_STALE_DAYS` (60) newer than its latest case trade, uses its most
+recent **box** trade × the vault's `BOX_P_CASE`. A trade more than
+`DN_OUTLIER_FACTOR` (4) × from the median of the product's 7 most recent trades
+of that kind is skipped. On the box trade: box trades carry `BOXES_PER_CASE = 1`, so the feed itself cannot
 say how many boxes make a case. `price_source` (the *Price Source* filter and
 the Snapshot's mapping pill) reads `DN Case Trade` or `DN Box Trade`; *DN
 Trades* counts trades of that kind and *DN Latest* is the date of the trade
