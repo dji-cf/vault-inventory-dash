@@ -35,8 +35,15 @@ Shape notes that the rest of the app depends on:
   side's listing the trade came from, and both are kept. No open asks or bids
   are in it, so the market price is purely what traded.
   Price is the most recent completed CASE trade (``BOXES_PER_CASE > 1``; Srini,
-  2026-12-04); a product with no case trade falls back to its most recent BOX
-  trade x the vault's ``BOX_P_CASE`` (box trades carry ``BOXES_PER_CASE = 1``).
+  2026-12-04), UNLESS that case trade is stale: when the product's most recent
+  BOX trade is more than ``DN_CASE_STALE_DAYS`` newer than its most recent case
+  trade (or there is no case trade), the price is that box trade x the vault's
+  ``BOX_P_CASE`` (box trades carry ``BOXES_PER_CASE = 1``). Added 2026-12-17
+  after the check against dealernetx.com and Marisa Kaplan's October workbook:
+  older products trade by the box, so a year-old case trade was setting the
+  price (FGC005977: $6,400 case trade of 2025-09-11 vs $2,000 x 8 box trades
+  in 2026-08). A trade further than ``DN_OUTLIER_FACTOR`` x from the median of
+  the product's 7 most recent trades of that kind is skipped as a unit mistake.
   ``price_source`` names which (``DN Case Trade`` / ``DN Box Trade``). It is
   the latest trade overall, regardless of As-of. Each SKU resolves to one
   Dealernet ``PRODUCT_ID``:
@@ -73,17 +80,30 @@ from datetime import date
 # so the sparkline can never pick a different Dealernet product than the row it
 # sits in. Ends with the comma that separates it from the next CTE.
 #
-# Price rule (Srini, 2026-12-04): the most recent completed CASE trade
-# (BOXES_PER_CASE > 1; PRICE is then the case price); a product with no case trade
-# falls back to its most recent BOX trade, which INVENTORY_SQL scales by Oracle's
-# BOX_P_CASE (box trades carry BOXES_PER_CASE = 1, so the feed cannot say how
-# many boxes make a case). Both TYPEs together: For Sale and Wanted name the side
+# Price rule (Srini, 2026-12-04; stale-case rule added 2026-12-17): the most
+# recent completed CASE trade (BOXES_PER_CASE > 1; PRICE is then the case price).
+# A product with no case trade, or whose latest BOX trade is more than
+# DN_CASE_STALE_DAYS newer than its latest case trade, uses that box trade, which
+# INVENTORY_SQL scales by Oracle's BOX_P_CASE (box trades carry BOXES_PER_CASE =
+# 1, so the feed cannot say how many boxes make a case). A fresh case trade still
+# wins over a newer box trade: the vault holds sealed cases, and loose boxes of
+# some products trade below the per-box case rate. Both TYPEs together: For Sale and Wanted name the side
 # whose listing the completed trade came from, not open asks and bids. The
 # sparkline and the drill-down chart still plot CASE trades only: dn_offers'
 # rule (BOXES_PER_CASE > 1), which PRICE_HISTORY_SQL repeats.
 # The feed versions box types 'Blaster v1', 'Blaster v2', ...; the mapping table
 # names v1 bare ('Blaster') and keeps v2+, so only a trailing ' v1' is stripped
 # before the attribute join.
+# A case trade this many days older than the product's latest box trade is stale:
+# the box trade x BOX_P_CASE sets the price instead.
+DN_CASE_STALE_DAYS = 60
+# Outlier guard: a trade more than this factor above or below the median of the
+# product's 7 most recent trades of the same kind is not used as "the latest"
+# (a case entered as a box, a typo). Wide on purpose so a real move passes: 2024
+# Disney Chrome Hobby boxes went $1,050 -> $6,000 in 2026 and must still price.
+# On 2026-12-17 the guard changed no vault SKU.
+DN_OUTLIER_FACTOR = 4
+
 _DN_CTES = """dn_trades AS (
     -- Every completed trade, case and box. SILVER offer history carries no
     -- name / UPC / category text; those come from SILVER products (one row per
@@ -224,17 +244,39 @@ dn_sku_name AS (
     GROUP BY SKU
 ),
 
-dn_latest AS (
-    -- The most recent trade per product and kind (case / box). A non-positive
+dn_recent AS (
+    -- The 7 most recent trades per product and kind (case / box). A non-positive
     -- PRICE (21 feed rows on 2026-12-04) is never "the price"; two trades at the
     -- same instant (3 feed products) break on OFFER_HISTORY_ID so the pick is
-    -- stable. Neither touched a vault SKU on 2026-12-04.
-    SELECT PRODUCT_ID, is_case, PRICE, TRANSACTION_DATE_ET
+    -- stable.
+    SELECT PRODUCT_ID, is_case, PRICE, TRANSACTION_DATE_ET,
+           ROW_NUMBER() OVER (
+               PARTITION BY PRODUCT_ID, is_case
+               ORDER BY TRANSACTION_DATE DESC, OFFER_HISTORY_ID DESC
+           )                                             AS rn
     FROM dn_trades
     WHERE PRICE > 0
+    QUALIFY rn <= 7
+),
+
+dn_recent_median AS (
+    SELECT PRODUCT_ID, is_case, MEDIAN(PRICE) AS med_price, COUNT(*) AS n_recent
+    FROM dn_recent
+    GROUP BY PRODUCT_ID, is_case
+),
+
+dn_latest AS (
+    -- The most recent trade per product and kind that passes the outlier guard
+    -- (DN_OUTLIER_FACTOR; needs 3+ recent trades to judge, else every trade
+    -- passes). The median trade always passes, so a product never loses its price.
+    SELECT r.PRODUCT_ID, r.is_case, r.PRICE, r.TRANSACTION_DATE_ET
+    FROM dn_recent r
+    JOIN dn_recent_median m
+        ON m.PRODUCT_ID = r.PRODUCT_ID AND m.is_case = r.is_case
+    WHERE m.n_recent < 3
+       OR r.PRICE BETWEEN m.med_price / {outlier_factor} AND m.med_price * {outlier_factor}
     QUALIFY ROW_NUMBER() OVER (
-        PARTITION BY PRODUCT_ID, is_case
-        ORDER BY TRANSACTION_DATE DESC, OFFER_HISTORY_ID DESC
+        PARTITION BY r.PRODUCT_ID, r.is_case ORDER BY r.rn
     ) = 1
 ),
 
@@ -295,7 +337,7 @@ dn_prices_deduped AS (
     ) = 1
 ),
 
-"""
+""".replace("{outlier_factor}", str(DN_OUTLIER_FACTOR))
 
 INVENTORY_SQL = """
 WITH brand_mapping AS (
@@ -374,30 +416,38 @@ WITH brand_mapping AS (
 ),
 
 dn_sku_price AS (
-    -- The price rule, resolved per ITEM_NUMBER because the box fallback needs the
-    -- vault's BOX_P_CASE: the latest case trade, else the latest box trade x
-    -- BOX_P_CASE. A match with neither (box-only and no usable BOX_P_CASE) is
+    -- The price rule, resolved per ITEM_NUMBER because a box trade needs the
+    -- vault's BOX_P_CASE. use_box: there is no case trade, or the latest box
+    -- trade is more than DN_CASE_STALE_DAYS newer than the latest case trade.
+    -- Then the price is the box trade x BOX_P_CASE; otherwise the latest case
+    -- trade. A match with neither (box-only and no usable BOX_P_CASE) is
     -- dropped, so the SKU reads No Price rather than carrying a per-box price.
     -- price_source, dn_listing_count and dn_latest_date describe the trade kind
     -- that set the price.
     SELECT
-        b.*,
-        COALESCE(b.last_case_price, b.box_case_price)           AS case_price,
-        IFF(b.last_case_price IS NOT NULL,
-            'DN Case Trade', 'DN Box Trade')                    AS price_source,
-        IFF(b.last_case_price IS NOT NULL, b.n_case, b.n_box)   AS dn_listing_count,
-        IFF(b.last_case_price IS NOT NULL,
-            b.last_case_date, b.last_box_date)                  AS dn_latest_date
+        c.*,
+        IFF(c.use_box, c.box_case_price, c.last_case_price)     AS case_price,
+        IFF(c.use_box, 'DN Box Trade', 'DN Case Trade')         AS price_source,
+        IFF(c.use_box, c.n_box, c.n_case)                       AS dn_listing_count,
+        IFF(c.use_box, c.last_box_date, c.last_case_date)       AS dn_latest_date
     FROM (
         SELECT
-            v.item_number,
-            dp.*,
-            dp.last_box_price * NULLIF(v.boxes_per_case, 0)     AS box_case_price
-        FROM vault v
-        JOIN dn_prices_deduped dp
-            ON dp.SKU = v.item_key
-    ) b
-    WHERE COALESCE(b.last_case_price, b.box_case_price) IS NOT NULL
+            b.*,
+            (b.last_case_price IS NULL
+                OR (b.box_case_price IS NOT NULL
+                    AND DATEDIFF('day', b.last_case_date, b.last_box_date)
+                        > {case_stale_days}))                   AS use_box
+        FROM (
+            SELECT
+                v.item_number,
+                dp.*,
+                dp.last_box_price * NULLIF(v.boxes_per_case, 0)     AS box_case_price
+            FROM vault v
+            JOIN dn_prices_deduped dp
+                ON dp.SKU = v.item_key
+        ) b
+    ) c
+    WHERE COALESCE(c.last_case_price, c.box_case_price) IS NOT NULL
 )
 
 SELECT
@@ -484,7 +534,7 @@ LEFT JOIN brand_mapping bm
     ON UPPER(TRIM(v.brand)) = UPPER(TRIM(bm.brand_oracle))
 
 ORDER BY v.brand, v.street_date
-"""
+""".replace("{case_stale_days}", str(DN_CASE_STALE_DAYS))
 
 # SCD2 rule, checked against the view on 2026-11-03: every closed version runs
 # START_DATE = 1st of month .. END_DATE = that month's last day (INCLUSIVE); the

@@ -1714,7 +1714,8 @@ TIP_AGING = (
 )
 TIP_DN_SOURCE = (
     "Dealernet case price from the most recent completed case trade in Dealernet's "
-    "offer history; a product with no case trade uses its most recent box trade x the "
+    "offer history. A product with no case trade, or whose latest box trade is more "
+    "than 60 days newer than its latest case trade, uses that box trade x the "
     "Oracle boxes per case (Price Source says which). Each trade is tagged For Sale or "
     "Wanted by which side's listing it came from; both are included, and no open asks "
     "or bids are used. The Dealernet "
